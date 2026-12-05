@@ -13,7 +13,10 @@
 void log_line(const char *format, ...);
 
 struct DescInfo { ID3D12Resource *res; DXGI_FORMAT fmt; UINT dim; UINT kind; };  // kind: 1=SRV 2=UAV 3=CBV
-struct DescHeapRec { SIZE_T cpu; UINT64 gpu; UINT num; UINT inc; };
+// init: the heap's CPU descriptor memory as the driver left it at creation (shader-visible CBV/SRV/UAV heaps only).
+// Some drivers (AMD) keep pointers to the real descriptor memory in each CPU slot; the game's raw Xbox V# writes
+// overwrite them, and the slot must be put back before a native view is created in it.
+struct DescHeapRec { SIZE_T cpu; UINT64 gpu; UINT num; UINT inc; const unsigned char *init; };
 
 static SRWLOCK g_descLock = SRWLOCK_INIT;
 static std::unordered_map<SIZE_T, DescInfo> g_descMap;
@@ -69,9 +72,9 @@ static inline ID3D12Resource *DescTrack_TableRes(UINT64 gpu, UINT k, UINT kind, 
   return di.res;
 }
 
-static inline void DescTrack_RegisterHeap(SIZE_T cpu, UINT64 gpu, UINT num, UINT inc) {
+static inline void DescTrack_RegisterHeap(SIZE_T cpu, UINT64 gpu, UINT num, UINT inc, const unsigned char *init = nullptr) {
   AcquireSRWLockExclusive(&g_descLock);
-  g_descHeaps.push_back({ cpu, gpu, num, inc });
+  g_descHeaps.push_back({ cpu, gpu, num, inc, init });
   ReleaseSRWLockExclusive(&g_descLock);
 }
 

@@ -8841,9 +8841,9 @@ static void RecordRsCbvSlots(void* rs, const D3D12_ROOT_SIGNATURE_DESC* d) {
   }
   AcquireSRWLockExclusive(&g_RsCbvLock); g_RsCbvSlots[rs] = std::move(v); ReleaseSRWLockExclusive(&g_RsCbvLock);
 }
-// CreateConstantBufferView for a converted V#. The AMD driver has crashed inside this call (amdxc64.dll+0x316454,
-// read at -1) on views of live buffers; until the cause is known the failure is caught, the slot gets a null view
-// and the log says which view the driver refused.
+// CreateConstantBufferView for a converted V#. The AMD driver crashed inside this call (amdxc64.dll+0x316454,
+// read at -1) because the game's V# had overwritten the driver's pointers in the CPU slot; FixOneRawCbv now puts
+// them back first. A failure is still caught: the slot gets a null view and the log says which view was refused.
 static bool CreateCbvGuarded(const D3D12_CONSTANT_BUFFER_VIEW_DESC *cd, SIZE_T cpu) {
   D3D12_CPU_DESCRIPTOR_HANDLE hnd; hnd.ptr = cpu;
   __try { g_TrueCreateCBV(g_pMainDevice, cd, hnd); return true; }
@@ -8851,7 +8851,7 @@ static bool CreateCbvGuarded(const D3D12_CONSTANT_BUFFER_VIEW_DESC *cd, SIZE_T c
   __try { g_TrueCreateCBV(g_pMainDevice, nullptr, hnd); } __except (EXCEPTION_EXECUTE_HANDLER) {}
   return false;
 }
-static bool FixOneRawCbv(SIZE_T cpu, UINT64 gpu, UINT k) {
+static bool FixOneRawCbv(SIZE_T cpu, UINT64 gpu, UINT k, const unsigned char *init, UINT inc) {
   uint32_t w[4];
   __try { memcpy(w, (const void *)cpu, 16); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
   if (w[3] != 0x0002403Cu || ((w[1] >> 16) & 0x3FFFu) != 16u || w[2] == 0 || w[2] > 4096u) return true;
@@ -8865,10 +8865,11 @@ static bool FixOneRawCbv(SIZE_T cpu, UINT64 gpu, UINT k) {
   static volatile LONG s_diag = 0;
   const LONG diag = InterlockedIncrement(&s_diag);
   if (diag <= 24)
-    log_line("[rawdesc] pre #%ld k=%u dest=%llX table=%llX v#=%08X %08X %08X %08X va=%llX size=%llu buffer=[%llX,%llX) avail=%llu\r\n",
+    log_line("[rawdesc] pre #%ld k=%u dest=%llX table=%llX v#=%08X %08X %08X %08X va=%llX size=%llu buffer=[%llX,%llX) avail=%llu driver slot=%016llX %016llX\r\n",
              (long)diag, k, (unsigned long long)cpu, (unsigned long long)gpu, w[0], w[1], w[2], w[3],
              (unsigned long long)cd.BufferLocation, (unsigned long long)sz, (unsigned long long)rs, (unsigned long long)re,
-             (unsigned long long)avail);
+             (unsigned long long)avail, init ? ((const unsigned long long *)init)[0] : 0ull,
+             init ? ((const unsigned long long *)init)[1] : 0ull);
   if (sz > avail) {
     static volatile LONG s_clamped = 0;
     if (InterlockedIncrement(&s_clamped) <= 8)
@@ -8877,6 +8878,10 @@ static bool FixOneRawCbv(SIZE_T cpu, UINT64 gpu, UINT k) {
     sz = avail;
   }
   cd.SizeInBytes = (UINT)sz;
+  // the V# was written over the driver's own slot contents: put them back before the driver writes the view
+  if (init) {
+    __try { memcpy((void *)cpu, init, inc); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+  }
   if (!CreateCbvGuarded(sz ? &cd : nullptr, cpu)) {
     static volatile LONG s_refused = 0;
     const LONG r = InterlockedIncrement(&s_refused);
@@ -8895,16 +8900,17 @@ static bool FixOneRawCbv(SIZE_T cpu, UINT64 gpu, UINT k) {
 void FixRawDescriptors(UINT64 gpu, void* rs, UINT param) {
   static const bool s_off = GetEnvironmentVariableA("ONRUSH_NO_RAWDESC_FIX", nullptr, 0) > 0;
   if (s_off || !g_TrueCreateCBV || !g_pMainDevice) return;
-  SIZE_T cpuBase = 0; UINT inc = 0; UINT left = 0;
+  SIZE_T cpuBase = 0; UINT inc = 0; UINT left = 0; const unsigned char *init = nullptr;
   AcquireSRWLockShared(&g_descLock);
-  for (auto &h : g_descHeaps) if (h.gpu && gpu >= h.gpu && gpu < h.gpu + (UINT64)h.num * h.inc) { cpuBase = h.cpu + (SIZE_T)(gpu - h.gpu); inc = h.inc; left = (UINT)((h.gpu + (UINT64)h.num * h.inc - gpu) / h.inc); break; }
+  for (auto &h : g_descHeaps) if (h.gpu && gpu >= h.gpu && gpu < h.gpu + (UINT64)h.num * h.inc) { cpuBase = h.cpu + (SIZE_T)(gpu - h.gpu); inc = h.inc; left = (UINT)((h.gpu + (UINT64)h.num * h.inc - gpu) / h.inc); if (h.init) init = h.init + (gpu - h.gpu); break; }
   ReleaseSRWLockShared(&g_descLock);
   if (!cpuBase || inc < 16) return;
   std::vector<UINT> slots; bool known = false;
   if (rs) { AcquireSRWLockShared(&g_RsCbvLock); auto it = g_RsCbvSlots.find(rs); if (it != g_RsCbvSlots.end() && param < it->second.size()) { slots = it->second[param]; known = true; } ReleaseSRWLockShared(&g_RsCbvLock); }
-  if (known) { for (UINT k : slots) if (k < left && !FixOneRawCbv(cpuBase + (SIZE_T)k * inc, gpu, k)) return; return; }
+  auto slotInit = [&](UINT k) { return init ? init + (SIZE_T)k * inc : nullptr; };
+  if (known) { for (UINT k : slots) if (k < left && !FixOneRawCbv(cpuBase + (SIZE_T)k * inc, gpu, k, slotInit(k), inc)) return; return; }
   UINT n = left < 32 ? left : 32;
-  for (UINT k = 0; k < n; ++k) if (!FixOneRawCbv(cpuBase + (SIZE_T)k * inc, gpu, k)) return;
+  for (UINT k = 0; k < n; ++k) if (!FixOneRawCbv(cpuBase + (SIZE_T)k * inc, gpu, k, slotInit(k), inc)) return;
 }
 typedef void(STDMETHODCALLTYPE *PFN_CreateDSV)(ID3D12Device *, ID3D12Resource *, const D3D12_DEPTH_STENCIL_VIEW_DESC *, D3D12_CPU_DESCRIPTOR_HANDLE);
 static PFN_CreateDSV g_TrueCreateDSV = nullptr;
@@ -8995,7 +9001,13 @@ static HRESULT STDMETHODCALLTYPE HookedCreateDescriptorHeap(
         UINT incr = pDevice->GetDescriptorHandleIncrementSize(pDesc->Type);
         SIZE_T cpuS = rh->GetCPUDescriptorHandleForHeapStart().ptr;
         UINT64 gpuS = (pDesc->Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) ? rh->GetGPUDescriptorHandleForHeapStart().ptr : 0;
-        DescTrack_RegisterHeap(cpuS, gpuS, pDesc->NumDescriptors, incr);
+        unsigned char *init = nullptr;
+        if (gpuS && pDesc->Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV && pDesc->NumDescriptors) {
+          const size_t bytes = (size_t)pDesc->NumDescriptors * incr;
+          init = new (std::nothrow) unsigned char[bytes];
+          if (init) memcpy(init, (const void *)cpuS, bytes);
+        }
+        DescTrack_RegisterHeap(cpuS, gpuS, pDesc->NumDescriptors, incr, init);
       } __except (EXCEPTION_EXECUTE_HANDLER) {}
     }
     WrapDescriptorHeap(ppvHeap);
