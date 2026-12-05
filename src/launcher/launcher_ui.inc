@@ -763,12 +763,12 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT *di)
         }
         return;
     }
-    bool isToggle = (id == ID_PL_ENABLE || id == ID_PL_SHUFFLE || id == ID_VSYNC_CHK || id == ID_DISCORD_CHK || id == ID_D3DDEBUG_CHK || id == ID_VERBOSE_CHK || id == ID_GFXDIAG_CHK || id == ID_SKIPINTRO_CHK || id == ID_BTN_ADVANCED || id == ID_PROF_UNLOCK || id == ID_PROF_UNLOCKALL || id == ID_MINIMIZE_CHK);
+    bool isToggle = (id == ID_PL_ENABLE || id == ID_PL_SHUFFLE || id == ID_VSYNC_CHK || id == ID_DISCORD_CHK || id == ID_D3DDEBUG_CHK || id == ID_VERBOSE_CHK || id == ID_GFXDIAG_CHK || id == ID_SKIPINTRO_CHK || id == ID_BTN_ADVANCED || id == ID_PROF_UNLOCK || id == ID_PROF_UNLOCKALL || id == ID_PROF_LIVERIES || id == ID_MINIMIZE_CHK);
     if (isToggle)
     {
         bool on = id == ID_PL_ENABLE ? g_config.musicEnabled != 0 : id == ID_PL_SHUFFLE ? g_config.musicShuffle != 0 :
                   id == ID_VSYNC_CHK ? g_vsyncOn : id == ID_DISCORD_CHK ? g_discordOn : id == ID_D3DDEBUG_CHK ? g_d3dDebugOn :
-                  id == ID_VERBOSE_CHK ? g_verboseOn : id == ID_GFXDIAG_CHK ? g_gfxDiagOn : id == ID_SKIPINTRO_CHK ? g_skipIntroOn : id == ID_MINIMIZE_CHK ? g_minimizeOn : (id == ID_PROF_UNLOCK || id == ID_PROF_UNLOCKALL) ? ProfUnlockSwitchOn(id) : g_showAdvanced;
+                  id == ID_VERBOSE_CHK ? g_verboseOn : id == ID_GFXDIAG_CHK ? g_gfxDiagOn : id == ID_SKIPINTRO_CHK ? g_skipIntroOn : id == ID_MINIMIZE_CHK ? g_minimizeOn : (id == ID_PROF_UNLOCK || id == ID_PROF_UNLOCKALL || id == ID_PROF_LIVERIES) ? ProfUnlockSwitchOn(id) : g_showAdvanced;
         if (id == ID_BTN_ADVANCED)
         {   // disclosure row
             SelectObject(hdc, g_hFontUI);

@@ -1604,7 +1604,7 @@ public:
           while (*p && *p != L' ' && *p != L'\t') ++p;
           std::wstring tok(s, p - s);
           if (_wcsicmp(tok.c_str(), L"-skipintro") == 0 || _wcsicmp(tok.c_str(), L"-gameplay") == 0 ||
-              _wcsicmp(tok.c_str(), L"-unlockcosmetics") == 0 ||
+              _wcsicmp(tok.c_str(), L"-unlockcosmetics") == 0 || _wcsicmp(tok.c_str(), L"-consoleliveries") == 0 ||
               _wcsicmp(tok.c_str(), L"/gameplay") == 0)
             continue;
           if (!args.empty()) args += L' ';
@@ -7301,6 +7301,7 @@ static void PatchBootDoneFlag(HMODULE hExe) {
 #include "mouse.inc"
 #include "language.inc"
 #include "main_menu.inc"
+#include "console_liveries.inc"
 #include "profile_switch.inc"
 #include "music.inc"
 namespace ups { static void Install(HMODULE hExe); }   // upscaler.inc
@@ -7716,6 +7717,7 @@ static void PatchAllocThunk(HMODULE hExe) {
   PatchSkipOnlineWait(hExe);
   PatchVoiceLanguage(hExe);
   PatchUnlockCosmetics(hExe);
+  liveries::Install(hExe);
   PatchLoadRace207210(hExe);
   PatchUserSlotF2C20(hExe);
   PatchNullGuard1E40C0(hExe);

@@ -530,6 +530,7 @@ struct ModuleRecord
 #define PLAYLIST_HIDDEN   0
 static bool ProfUnlocked(const std::wstring &name);  // profiles_ui.inc
 static bool ProfAllUnlocked(const std::wstring &name);
+static bool ProfConsoleLiveries(const std::wstring &name);
 static void KbSetGameEnv();                          // controls_ui.inc
 // The game's Options > CHANGE USER (bridge profile_switch.inc) writes the chosen profile to onrush.ini
 // [Player] SwitchTo and ends with this exit code; the launcher then starts it again with that profile.
@@ -682,13 +683,17 @@ static DWORD WINAPI GameSupervisorThread(LPVOID lpParam)
     //      (item, crashtag, class-video and career-event checks answer "unlocked").
     //  "Desbloquear cosméticos": -giveentitlements + -unlockcosmetics (bridge forces only the item and
     //      crashtag checks exe+0x3D7180 / 0x3D7360; events stay as saved).
-    wchar_t cmdLine[MAX_PATH + 96];
+    //  "Pinturas exclusivas de console": -consoleliveries (bridge console_liveries.inc: the PS4 Blue and Xbox Green
+    //      liveries are owned).
+    wchar_t cmdLine[MAX_PATH + 128];
     bool unlockAll = ProfAllUnlocked(cfg->playerName);
     bool unlockCosmetics = !unlockAll && ProfUnlocked(cfg->playerName);
-    swprintf_s(cmdLine, L"\"%ls\"%ls", targetExe,
-               unlockAll ? L" -giveentitlements -unlockall" : unlockCosmetics ? L" -giveentitlements -unlockcosmetics" : L"");
-    LogPrintf(L"[LAUNCHER] Perfil: %ls | desbloqueio: %ls\r\n", cfg->playerName,
-              unlockAll ? L"tudo" : unlockCosmetics ? L"cosméticos" : L"nenhum");
+    bool liveries = ProfConsoleLiveries(cfg->playerName);
+    swprintf_s(cmdLine, L"\"%ls\"%ls%ls", targetExe,
+               unlockAll ? L" -giveentitlements -unlockall" : unlockCosmetics ? L" -giveentitlements -unlockcosmetics" : L"",
+               liveries ? L" -consoleliveries" : L"");
+    LogPrintf(L"[LAUNCHER] Perfil: %ls | desbloqueio: %ls%ls\r\n", cfg->playerName,
+              unlockAll ? L"tudo" : unlockCosmetics ? L"cosméticos" : L"nenhum", liveries ? L" + pinturas de console" : L"");
 
     // Only the debug option follows the game as a debugger (first-chance exceptions, debug output in this log):
     // NVIDIA DLSS does not start in a process that has a debugger. Crashes are logged by the bridge either way.

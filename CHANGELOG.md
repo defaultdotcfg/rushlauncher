@@ -6,6 +6,7 @@
 - **Jogo base e atualização:** abaixo das abas, o launcher mostra se achou o jogo base e a atualização final (verde quando achou, vermelho quando falta), com a versão de cada um. O log e o relatório trazem as mesmas duas linhas.
 - **Qualidade gráfica de console:** novas opções **PS4**, **Xbox One X** e **PS4 Pro**, com as configurações que o jogo usava em cada console.
 - **Ícones de PlayStation:** com um controle de PlayStation ligado, o jogo mostra os botões ✕ ○ □ △ em vez dos de Xbox. Dá para escolher na aba **Controles** do launcher (Automático, Xbox ou PlayStation).
+- **Pinturas exclusivas de console:** nova opção na aba **Perfis** libera na garagem as 8 pinturas Blue do PS4 e as 8 Green do Xbox.
 
 ### Correções
 - Quando o launcher fica numa pasta diferente da pasta do jogo (por exemplo, um zip novo extraído ao lado do antigo), ele agora atualiza os arquivos do port na pasta do jogo antes de abrir.

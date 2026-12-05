@@ -2,10 +2,11 @@
 // "Perfis" tab: the saved game profiles. Each profile is one folder in the save folder
 // (<save>\<name>, name encoded like the bridge's connected storage: CsEncode in
 // src/d3d12_x/connected_storage.inc) and its name is also the in-game player name.
-// Select / create / rename / delete (to the Recycle Bin), plus two per-profile switches,
-// applied only while that profile plays (nothing is written into the save):
-//   "Desbloquear cosméticos" -> -giveentitlements -unlockcosmetics (bridge forces the item checks)
-//   "Desbloquear tudo"       -> -giveentitlements -unlockall (game's own switch: items, events, videos)
+// Select / create / rename / delete (to the Recycle Bin), plus per-profile switches applied while that profile plays:
+//   "Desbloquear cosméticos" -> -giveentitlements -unlockcosmetics (bridge forces the item checks; save untouched)
+//   "Desbloquear tudo"       -> -giveentitlements -unlockall (game's own switch: items, events, videos; save untouched)
+//   "Pinturas exclusivas de console" -> -consoleliveries (bridge console_liveries.inc: the PS4 Blue and Xbox Green
+//       liveries are owned; the owned bits reach the save, and with the switch off the garage hides them again)
 // ============================================================================
 #define ID_PROF_LIST     1070
 #define ID_PROF_NAME     1071
@@ -15,14 +16,15 @@
 #define ID_PROF_DELETE   1075
 #define ID_PROF_UNLOCK   1076
 #define ID_PROF_UNLOCKALL 1077
+#define ID_PROF_LIVERIES 1078
 
 static HWND g_hProfList = nullptr, g_hProfName = nullptr, g_hProfSelect = nullptr, g_hProfNew = nullptr,
             g_hProfRename = nullptr, g_hProfDelete = nullptr, g_hProfUnlock = nullptr,
-            g_hProfUnlockAll = nullptr;
+            g_hProfUnlockAll = nullptr, g_hProfLiveries = nullptr;
 static std::vector<std::wstring> g_profNames;
 
 enum ProfStr {
-    R_TITLE, R_HINT, R_NAME, R_SELECT, R_NEW, R_RENAME, R_DELETE, R_UNLOCK, R_UNLOCKALL, R_UNLOCK_HINT, R_CURRENT,
+    R_TITLE, R_HINT, R_NAME, R_SELECT, R_NEW, R_RENAME, R_DELETE, R_UNLOCK, R_UNLOCKALL, R_LIVERIES, R_UNLOCK_HINT, R_CURRENT,
     R_EXISTS, R_EMPTY, R_CONFIRM_DEL, R_RUNNING, R_FAIL, R_PICK, R_COUNT
 };
 static const wchar_t *kProfStr[R_COUNT][3] = {
@@ -37,9 +39,11 @@ static const wchar_t *kProfStr[R_COUNT][3] = {
     { L"Excluir", L"Delete", L"Eliminar" },
     { L"Desbloquear cosméticos", L"Unlock cosmetics", L"Desbloquear cosméticos" },
     { L"Desbloquear tudo (cosméticos e eventos)", L"Unlock everything (cosmetics and events)", L"Desbloquear todo (cosméticos y eventos)" },
-    { L"Vale só para o perfil selecionado na lista. Desligue para voltar ao progresso salvo; o save não é alterado.",
-      L"Applies only to the profile selected in the list. Turn it off to go back to the saved progress; the save is not changed.",
-      L"Solo para el perfil seleccionado en la lista. Desactívalo para volver al progreso guardado; la partida no se modifica." },
+    { L"Pinturas exclusivas de console (PS4 e Xbox)", L"Console exclusive liveries (PS4 and Xbox)",
+      L"Pinturas exclusivas de consola (PS4 y Xbox)" },
+    { L"Vale só para o perfil selecionado na lista. Desligue para voltar ao progresso de antes.",
+      L"Applies only to the profile selected in the list. Turn it off to go back to the progress you had.",
+      L"Solo para el perfil seleccionado en la lista. Desactívalo para volver al progreso que tenías." },
     { L"(em uso)", L"(in use)", L"(en uso)" },
     { L"Já existe um perfil com esse nome.", L"A profile with that name already exists.", L"Ya existe un perfil con ese nombre." },
     { L"Digite um nome para o perfil.", L"Type a name for the profile.", L"Escribe un nombre para el perfil." },
@@ -112,10 +116,11 @@ static void ProfSetFlag(const wchar_t *section, const std::wstring &name, bool o
 }
 static bool ProfUnlocked(const std::wstring &name) { return ProfFlag(L"CosmeticsUnlocked", name); }
 static bool ProfAllUnlocked(const std::wstring &name) { return ProfFlag(L"AllUnlocked", name); }
+static bool ProfConsoleLiveries(const std::wstring &name) { return ProfFlag(L"ConsoleLiveries", name); }
 // the switches of a renamed / deleted profile
 static void ProfMoveFlags(const std::wstring &from, const std::wstring &to)
 {
-    for (const wchar_t *sec : { L"CosmeticsUnlocked", L"AllUnlocked" })
+    for (const wchar_t *sec : { L"CosmeticsUnlocked", L"AllUnlocked", L"ConsoleLiveries" })
     {
         bool on = ProfFlag(sec, from);
         ProfSetFlag(sec, from, false);
@@ -288,11 +293,13 @@ static void ProfCommand(HWND hwnd, int id)
     }
     case ID_PROF_UNLOCK:
     case ID_PROF_UNLOCKALL:
+    case ID_PROF_LIVERIES:
     {
         if (row < 0) { MessageBoxW(hwnd, RT(R_PICK), L"ONRUSH", MB_ICONINFORMATION); return; }
-        const wchar_t *sec = id == ID_PROF_UNLOCK ? L"CosmeticsUnlocked" : L"AllUnlocked";
+        const wchar_t *sec = id == ID_PROF_UNLOCK ? L"CosmeticsUnlocked" : id == ID_PROF_UNLOCKALL ? L"AllUnlocked" : L"ConsoleLiveries";
         ProfSetFlag(sec, g_profNames[row], !ProfFlag(sec, g_profNames[row]));
-        LogPrintf(L"[Perfis] %ls: %ls para %ls\r\n", id == ID_PROF_UNLOCK ? L"desbloquear cosméticos" : L"desbloquear tudo",
+        LogPrintf(L"[Perfis] %ls: %ls para %ls\r\n",
+                  id == ID_PROF_UNLOCK ? L"desbloquear cosméticos" : id == ID_PROF_UNLOCKALL ? L"desbloquear tudo" : L"pinturas de console",
                   ProfFlag(sec, g_profNames[row]) ? L"ligado" : L"desligado", g_profNames[row].c_str());
         ProfRefresh(g_profNames[row]);
         return;
@@ -304,7 +311,9 @@ static void ProfCommand(HWND hwnd, int id)
 static bool ProfUnlockSwitchOn(int id)
 {
     int row = ProfSelectedRow();
-    return row >= 0 && (id == ID_PROF_UNLOCK ? ProfUnlocked(g_profNames[row]) : ProfAllUnlocked(g_profNames[row]));
+    if (row < 0) return false;
+    if (id == ID_PROF_LIVERIES) return ProfConsoleLiveries(g_profNames[row]);
+    return id == ID_PROF_UNLOCK ? ProfUnlocked(g_profNames[row]) : ProfAllUnlocked(g_profNames[row]);
 }
 
 // Profile rows drawn in the theme colours (the system list highlight is a bright blue).
@@ -348,6 +357,7 @@ static void ProfCreateControls(HWND hwnd)
     g_hProfDelete = CreateWindowW(L"BUTTON", L"", od, X + 3 * (bw + 8), 372, bw, 30, hwnd, (HMENU)ID_PROF_DELETE, nullptr, nullptr);
     g_hProfUnlock = CreateWindowW(L"BUTTON", L"", od, X, 420, W, 24, hwnd, (HMENU)ID_PROF_UNLOCK, nullptr, nullptr);
     g_hProfUnlockAll = CreateWindowW(L"BUTTON", L"", od, X, 452, W, 24, hwnd, (HMENU)ID_PROF_UNLOCKALL, nullptr, nullptr);
+    g_hProfLiveries = CreateWindowW(L"BUTTON", L"", od, X, 484, W, 24, hwnd, (HMENU)ID_PROF_LIVERIES, nullptr, nullptr);
     ProfRefresh(L"");
 }
 
@@ -359,13 +369,14 @@ static void ProfApplyLanguage()
     SetWindowTextW(g_hProfDelete, RT(R_DELETE));
     SetWindowTextW(g_hProfUnlock, RT(R_UNLOCK));
     SetWindowTextW(g_hProfUnlockAll, RT(R_UNLOCKALL));
+    SetWindowTextW(g_hProfLiveries, RT(R_LIVERIES));
     ProfRefresh(ProfSelectedRow() >= 0 ? g_profNames[ProfSelectedRow()] : L"");
 }
 
 static void ProfUpdateVisibility(HWND hwnd)
 {
     int s = g_tab == 3 ? SW_SHOW : SW_HIDE;
-    HWND c[] = { g_hProfList, g_hProfName, g_hProfSelect, g_hProfNew, g_hProfRename, g_hProfDelete, g_hProfUnlock, g_hProfUnlockAll };
+    HWND c[] = { g_hProfList, g_hProfName, g_hProfSelect, g_hProfNew, g_hProfRename, g_hProfDelete, g_hProfUnlock, g_hProfUnlockAll, g_hProfLiveries };
     for (HWND h : c) if (h) ShowWindow(h, s);
     if (g_tab == 3) ProfRefresh(ProfSelectedRow() >= 0 ? g_profNames[ProfSelectedRow()] : L"");
 }
@@ -383,7 +394,7 @@ static void ProfDrawPanel(HDC hdc)
     RECT box = { X, 326, X + W, 358 };
     FillRound(hdc, box, 8, COLOR_BG_INPUT, COLOR_BORDER);
     SetTextColor(hdc, COLOR_TEXT_MUTED);
-    RECT uh = { X, 484, X + W, 540 };
+    RECT uh = { X, 516, X + W, 572 };
     DrawTextW(hdc, RT(R_UNLOCK_HINT), -1, &uh, DT_LEFT | DT_WORDBREAK);
 }
 
@@ -399,11 +410,12 @@ static bool ProfHandleCommand(HWND hwnd, int id, int code)
             if (row >= 0) SetWindowTextW(g_hProfName, g_profNames[row].c_str());
             InvalidateRect(g_hProfUnlock, nullptr, TRUE);
             InvalidateRect(g_hProfUnlockAll, nullptr, TRUE);
+            InvalidateRect(g_hProfLiveries, nullptr, TRUE);
         }
         else if (code == LBN_DBLCLK) ProfCommand(hwnd, ID_PROF_SELECT);
         return true;
     case ID_PROF_NAME: return true;
-    case ID_PROF_SELECT: case ID_PROF_NEW: case ID_PROF_RENAME: case ID_PROF_DELETE: case ID_PROF_UNLOCK: case ID_PROF_UNLOCKALL:
+    case ID_PROF_SELECT: case ID_PROF_NEW: case ID_PROF_RENAME: case ID_PROF_DELETE: case ID_PROF_UNLOCK: case ID_PROF_UNLOCKALL: case ID_PROF_LIVERIES:
         ProfCommand(hwnd, id);
         return true;
     }
