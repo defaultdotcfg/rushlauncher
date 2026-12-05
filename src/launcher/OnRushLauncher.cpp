@@ -107,7 +107,7 @@ struct LauncherConfig
     int height;
     wchar_t windowMode[32]; // Windowed, Borderless, Fullscreen
     int vsync;
-    int gfxPreset;          // in-game "Graphics quality": 0 console, 1..5 PC ultra low .. ultra
+    int gfxPreset;          // in-game "Graphics quality": 0 Xbox One, 1..5 PC very low .. ultra, 6 Xbox One X, 7 PS4, 8 PS4 Pro
     int fpsLimit;           // in-game "Frame rate limit" (fps, 0 = unlimited)
     int upscaler;           // in-game "Upscaler": 0 TAA, 1 AMD FSR (3.1 / 4), 2 NVIDIA DLSS
     int gfxDetail[8];       // in-game detail rows (bridge gfx_options.inc kDetail order): level index, moved by the preset
@@ -172,14 +172,35 @@ static HANDLE g_hWorkerThread = nullptr;
 static const wchar_t *const kGfxDetailKeys[8] = { L"RenderScale", L"Shadows", L"WorldDetail", L"VehicleDetail",
                                                   L"Tessellation", L"Fog", L"LightEffects", L"Debris" };
 static const int kGfxDetailCount[8] = { 8, 4, 4, 4, 2, 3, 2, 3 };
-// Level of each row that matches each quality preset (bridge kPresetLevel; Console, Ultra low .. Ultra).
-static const int kGfxPresetLevel[8][6] = {
-    { 3, 0, 1, 4, 4, 6 }, { 1, 1, 1, 1, 1, 1 }, { 0, 0, 0, 1, 2, 2 }, { 0, 0, 0, 1, 2, 2 },
-    { 0, 0, 0, 1, 1, 1 }, { 1, 1, 1, 1, 1, 1 }, { 1, 1, 1, 1, 1, 1 }, { 1, 1, 1, 1, 1, 1 } };
-static int GfxPresetLevel(int d, int preset) { return kGfxPresetLevel[d][preset >= 0 && preset < 6 ? preset : 0]; }
+// Level of each row that matches each quality preset (bridge kPresetLevel; Xbox One, Very low .. Ultra, Xbox One X,
+// PS4, PS4 Pro).
+static const int kGfxPresetCount = 9;
+static const int kGfxPresetLevel[8][kGfxPresetCount] = {
+    { 3, 0, 1, 4, 4, 6, 6, 4, 6 }, { 1, 1, 1, 1, 1, 1, 1, 1, 1 }, { 0, 0, 0, 1, 2, 2, 1, 1, 1 }, { 0, 0, 0, 1, 2, 2, 1, 1, 1 },
+    { 0, 0, 0, 1, 1, 1, 1, 1, 1 }, { 1, 1, 1, 1, 1, 1, 1, 1, 1 }, { 1, 1, 1, 1, 1, 1, 1, 1, 1 }, { 1, 1, 1, 1, 1, 1, 1, 1, 1 } };
+// The Xbox One X and the PS4 Pro render 2880x1620 and the PS4 1920x1080 whatever the screen is: their render scale
+// is the one nearest to that many lines (bridge ConsoleScale).
+static int GfxPresetLevel(int d, int preset, int outputH)
+{
+    if (d == 0 && (preset == 6 || preset == 7 || preset == 8))
+    {
+        const float lines = preset == 7 ? 1080.0f : 1620.0f;
+        static const float scale[8] = { 0.5f, 0.6667f, 0.75f, 0.8333f, 1.0f, 1.25f, 1.5f, 2.0f };   // bridge kPctScale
+        int best = 0;
+        float bestDiff = 1e9f;
+        for (int i = 0; i < 8; ++i)
+        {
+            float diff = scale[i] * outputH - lines;
+            if (diff < 0) diff = -diff;
+            if (diff < bestDiff) { bestDiff = diff; best = i; }
+        }
+        return best;
+    }
+    return kGfxPresetLevel[d][preset >= 0 && preset < kGfxPresetCount ? preset : 0];
+}
 static void GfxDetailsFromPreset(LauncherConfig *cfg)
 {
-    for (int d = 0; d < 8; ++d) cfg->gfxDetail[d] = GfxPresetLevel(d, cfg->gfxPreset);
+    for (int d = 0; d < 8; ++d) cfg->gfxDetail[d] = GfxPresetLevel(d, cfg->gfxPreset, cfg->height);
 }
 
 static void SetDefaultConfig(LauncherConfig *cfg)
@@ -230,7 +251,7 @@ static void LoadGfxDetails(const wchar_t *iniPath, LauncherConfig *cfg)
         int v = (int)GetPrivateProfileIntW(L"Graphics", kGfxDetailKeys[d], -1, iniPath);
         if (!levels && v >= 1) v = (d == 7 && v == 2) ? 2 : v - 1;
         else if (!levels) v = -1;
-        cfg->gfxDetail[d] = v >= 0 && v < kGfxDetailCount[d] ? v : GfxPresetLevel(d, cfg->gfxPreset);
+        cfg->gfxDetail[d] = v >= 0 && v < kGfxDetailCount[d] ? v : GfxPresetLevel(d, cfg->gfxPreset, cfg->height);
     }
 }
 

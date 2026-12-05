@@ -12,9 +12,12 @@ enum GfxRow { GR_PRESET, GR_FPS, GR_RES, GR_UPSCALER, GR_SHADOWS, GR_FOG, GR_WOR
 struct GfxText { const wchar_t *t[3]; };   // pt, en, es
 struct GfxRowDef { GfxText label; const GfxText *vals; int count; int detail; };   // detail: index in gfxDetail, -1 none
 
-static const GfxText kGfxPresetVals[] = {
-    { { L"Console (Xbox One)", L"Console (Xbox One)", L"Consola (Xbox One)" } },
-    { { L"Ultra baixa", L"Ultra low", L"Ultra baja" } }, { { L"Baixa", L"Low", L"Baja" } },
+// Screen order of the presets; kGfxPresetOrder gives the number stored in onrush.ini (bridge kPresetOrder).
+static const int kGfxPresetOrder[kGfxPresetCount] = { 0, 7, 6, 8, 1, 2, 3, 4, 5 };
+static const GfxText kGfxPresetVals[kGfxPresetCount] = {
+    { { L"Xbox One", L"Xbox One", L"Xbox One" } }, { { L"PS4", L"PS4", L"PS4" } },
+    { { L"Xbox One X", L"Xbox One X", L"Xbox One X" } }, { { L"PS4 Pro", L"PS4 Pro", L"PS4 Pro" } },
+    { { L"Muito baixa", L"Very low", L"Muy baja" } }, { { L"Baixa", L"Low", L"Baja" } },
     { { L"Média", L"Medium", L"Media" } }, { { L"Alta", L"High", L"Alta" } }, { { L"Ultra", L"Ultra", L"Ultra" } } };
 static const int kGfxFps[] = { 30, 60, 90, 120, 144, 165, 240, 0 };   // 0 = unlimited (bridge kFpsChoices)
 static const GfxText kGfxFpsVals[] = {
@@ -45,7 +48,7 @@ static const GfxText kGfxDebrisVals[] = {
 
 // Rows in screen order (two columns); detail indexes follow kGfxDetailKeys.
 static const GfxRowDef kGfxRows[GR_COUNT] = {
-    { { { L"Qualidade gráfica", L"Graphics quality", L"Calidad gráfica" } }, kGfxPresetVals, 6, -1 },
+    { { { L"Qualidade gráfica", L"Graphics quality", L"Calidad gráfica" } }, kGfxPresetVals, kGfxPresetCount, -1 },
     { { { L"Limite de quadros", L"Frame rate limit", L"Límite de FPS" } }, kGfxFpsVals, 8, -1 },
     { { { L"Resolução interna", L"Render resolution", L"Resolución interna" } }, kGfxResVals, 8, 0 },
     { { { L"Upscaler", L"Upscaler", L"Escalado" } }, kGfxUpscalerVals, 3, -1 },
@@ -77,7 +80,7 @@ static int GfxIndexFromConfig(int row)
 {
     const GfxRowDef &r = kGfxRows[row];
     int v = 0;
-    if (row == GR_PRESET) v = g_config.gfxPreset;
+    if (row == GR_PRESET) { for (int i = 0; i < kGfxPresetCount; ++i) if (kGfxPresetOrder[i] == g_config.gfxPreset) v = i; }
     else if (row == GR_UPSCALER) v = g_config.upscaler;
     else if (row == GR_FPS) { v = 1; for (int i = 0; i < (int)_countof(kGfxFps); ++i) if (kGfxFps[i] == g_config.fpsLimit) v = i; }
     else if (r.detail >= 0) v = g_config.gfxDetail[r.detail];
@@ -118,7 +121,7 @@ static void GfxReadIntoConfig()
         if (!g_hGfxCombo[i]) return;
         int v = (int)SendMessageW(g_hGfxCombo[i], CB_GETCURSEL, 0, 0);
         if (v < 0 || v >= kGfxRows[i].count) continue;
-        if (i == GR_PRESET) g_config.gfxPreset = v;
+        if (i == GR_PRESET) g_config.gfxPreset = kGfxPresetOrder[v];
         else if (i == GR_FPS) g_config.fpsLimit = kGfxFps[v];
         else if (i == GR_UPSCALER) g_config.upscaler = v;
         else if (kGfxRows[i].detail >= 0) g_config.gfxDetail[kGfxRows[i].detail] = v;

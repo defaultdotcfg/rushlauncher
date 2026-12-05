@@ -4,6 +4,7 @@
 
 ### Novidades
 - **Jogo base e atualização:** abaixo das abas, o launcher mostra se achou o jogo base e a atualização final (verde quando achou, vermelho quando falta), com a versão de cada um. O log e o relatório trazem as mesmas duas linhas.
+- **Qualidade gráfica de console:** novas opções **PS4**, **Xbox One X** e **PS4 Pro**, com as configurações que o jogo usava em cada console.
 
 ### Correções
 - Quando o launcher fica numa pasta diferente da pasta do jogo (por exemplo, um zip novo extraído ao lado do antigo), ele agora atualiza os arquivos do port na pasta do jogo antes de abrir.

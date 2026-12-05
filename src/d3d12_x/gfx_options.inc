@@ -9,7 +9,7 @@
 //  * Display mode (borderless / windowed / fullscreen, at once, display.inc), aspect ratio and
 //    resolution (the output size: the game's display is created once at start, so a new size is saved
 //    for the next start).
-//  * Graphics quality: Console (the Xbox One profile) or the PC profiles the developers shipped in
+//  * Graphics quality: the Xbox One, PS4, Xbox One X and PS4 Pro profiles or the PC profiles the developers shipped in
 //    code:graphics/viewquality.cfg (QualityConfig-PC-UltraLow .. -UltraHigh: render scale, shadow
 //    maps, LOD bias, tessellation). The game applies a quality profile through exe+0x3DCD60 (profile
 //    load, photo mode exit, ...); its base-console names are redirected to the chosen profile, so the
@@ -31,8 +31,18 @@ namespace ups { static const char *FsrName(); static bool DlssAvailable(); }   /
 
 namespace gfxopt {
 
-static const char *const kPresetSuffix[] = {"XBoxOne-Base", "PC-UltraLow", "PC-Low", "PC-Medium", "PC-High", "PC-UltraHigh"};
-static const int kPresetCount = 6;
+static const char *const kPresetSuffix[] = {"XBoxOne-Base", "PC-UltraLow", "PC-Low", "PC-Medium", "PC-High", "PC-UltraHigh", "XBoxOne-X",
+                                            "PS4-Base", "PS4-Pro"};
+static const int kPresetCount = 9;
+enum { P_XBOX_ONE_X = 6, P_PS4 = 7, P_PS4_PRO = 8 };
+// Order of the presets in the menu row. The preset numbers above are what onrush.ini stores, so the consoles added
+// later (Xbox One X 6, PS4 7, PS4 Pro 8) come right after the Xbox One on screen. The PS4 profiles are in the same
+// viewquality.cfg (PS4: 1080p, 4096 shadows, tessellation; PS4 Pro: like the One X without the fat G-buffer normals).
+static const uint8_t kPresetOrder[kPresetCount] = {0, P_PS4, P_XBOX_ONE_X, P_PS4_PRO, 1, 2, 3, 4, 5};
+static int PresetRow(LONG p) {
+  for (int i = 0; i < kPresetCount; ++i) if (kPresetOrder[i] == p) return i;
+  return 0;
+}
 static const int kFpsChoices[] = {30, 60, 90, 120, 144, 165, 240, 0};  // 0 = unlimited
 static const int kFpsCount = 8;
 
@@ -98,8 +108,11 @@ struct Text { const char *key; const char *t[L_COUNT]; };  // UTF-8, upper case 
 static const Text kTexts[] = {
   {"ID_RL_GFX_QUALITY", {"GRAPHICS QUALITY", "QUALIDADE GRÁFICA", "QUALITÉ GRAPHIQUE", "CALIDAD GRÁFICA",
                          "GRAFIKQUALITÄT", "QUALITÀ GRAFICA", "JAKOŚĆ GRAFIKI"}},
-  {"ID_RL_Q_CONSOLE", {"CONSOLE", "CONSOLE", "CONSOLE", "CONSOLA", "KONSOLE", "CONSOLE", "KONSOLA"}},
-  {"ID_RL_Q_ULTRALOW", {"ULTRA LOW", "ULTRA BAIXA", "ULTRA BASSE", "ULTRABAJA", "ULTRANIEDRIG", "ULTRA BASSA", "BARDZO NISKA"}},
+  {"ID_RL_Q_XBOXONE", {"XBOX ONE", "XBOX ONE", "XBOX ONE", "XBOX ONE", "XBOX ONE", "XBOX ONE", "XBOX ONE"}},
+  {"ID_RL_Q_XBOXONEX", {"XBOX ONE X", "XBOX ONE X", "XBOX ONE X", "XBOX ONE X", "XBOX ONE X", "XBOX ONE X", "XBOX ONE X"}},
+  {"ID_RL_Q_PS4", {"PS4", "PS4", "PS4", "PS4", "PS4", "PS4", "PS4"}},
+  {"ID_RL_Q_PS4PRO", {"PS4 PRO", "PS4 PRO", "PS4 PRO", "PS4 PRO", "PS4 PRO", "PS4 PRO", "PS4 PRO"}},
+  {"ID_RL_Q_VERYLOW", {"VERY LOW", "MUITO BAIXA", "TRÈS BASSE", "MUY BAJA", "SEHR NIEDRIG", "MOLTO BASSA", "BARDZO NISKA"}},
   {"ID_RL_Q_LOW", {"LOW", "BAIXA", "BASSE", "BAJA", "NIEDRIG", "BASSA", "NISKA"}},
   {"ID_RL_Q_MEDIUM", {"MEDIUM", "MÉDIA", "MOYENNE", "MEDIA", "MITTEL", "MEDIA", "ŚREDNIA"}},
   {"ID_RL_Q_HIGH", {"HIGH", "ALTA", "HAUTE", "ALTA", "HOCH", "ALTA", "WYSOKA"}},
@@ -320,24 +333,36 @@ static const DetailRow kDetail[D_COUNT] = {
 };
 static volatile LONG g_detail[D_COUNT] = {};
 
-// The level of every row that matches each quality preset exactly (viewquality.cfg; order Console,
-// UltraLow, Low, Medium, High, Ultra). Choosing a preset moves every row to these levels; a row only
+// The level of every row that matches each quality preset exactly (viewquality.cfg; order Xbox One,
+// UltraLow, Low, Medium, High, Ultra, Xbox One X, PS4, PS4 Pro). Choosing a preset moves every row to these levels; a row only
 // overrides the profile when it differs from its preset level.
 //   render scale: Console 0.8333, UltraLow 0.5, Low 0.71 capped at 1280x720 (= 67% at 1080p),
-//                 Medium/High 1.0, Ultra 1.5      LODs: LowQualityLods / DefaultLods / HighQualityLods
+//                 Medium/High 1.0, Ultra 1.5, consoles by render height (PresetLevel)   LODs: LowQualityLods / DefaultLods / HighQualityLods
 //   tessellation: NoTessellation / DefaultTessellation   shadows, fog, light effects, debris: no preset
 //   changes them (DefaultShadows = MEDIUM, VolumetricFogResolutionScale 0.5 = MEDIUM, on, normal).
-static const uint8_t kPresetLevel[D_COUNT][6] = {
-  {3, 0, 1, 4, 4, 6},  // D_RES (kPctScale index)
-  {1, 1, 1, 1, 1, 1},  // D_SHADOWS
-  {0, 0, 0, 1, 2, 2},  // D_WORLD
-  {0, 0, 0, 1, 2, 2},  // D_VEHICLES
-  {0, 0, 0, 1, 1, 1},  // D_TESS
-  {1, 1, 1, 1, 1, 1},  // D_FOG
-  {1, 1, 1, 1, 1, 1},  // D_LIGHTFX
-  {1, 1, 1, 1, 1, 1},  // D_DEBRIS
+static const uint8_t kPresetLevel[D_COUNT][kPresetCount] = {
+  {3, 0, 1, 4, 4, 6, 6, 4, 6},  // D_RES (kPctScale index; the consoles with a fixed render height use ConsoleScale)
+  {1, 1, 1, 1, 1, 1, 1, 1, 1},  // D_SHADOWS
+  {0, 0, 0, 1, 2, 2, 1, 1, 1},  // D_WORLD
+  {0, 0, 0, 1, 2, 2, 1, 1, 1},  // D_VEHICLES
+  {0, 0, 0, 1, 1, 1, 1, 1, 1},  // D_TESS
+  {1, 1, 1, 1, 1, 1, 1, 1, 1},  // D_FOG
+  {1, 1, 1, 1, 1, 1, 1, 1, 1},  // D_LIGHTFX
+  {1, 1, 1, 1, 1, 1, 1, 1, 1},  // D_DEBRIS
 };
-static LONG PresetLevel(int d, LONG p) { return kPresetLevel[d][p >= 0 && p < kPresetCount ? p : 0]; }
+// The Xbox One X and the PS4 Pro render 2880x1620 and the PS4 1920x1080 whatever the screen is: the render scale
+// nearest to that many lines at this output size (One X: 150% at 1080p, 75% at 4K).
+static LONG ConsoleScale(int outputH, double lines) {
+  LONG best = 0;
+  for (LONG i = 1; i < (LONG)_countof(kPctScale); ++i)
+    if (fabs(kPctScale[i] * outputH - lines) < fabs(kPctScale[best] * outputH - lines)) best = i;
+  return best;
+}
+static LONG PresetLevel(int d, LONG p) {
+  if (d == D_RES && (p == P_XBOX_ONE_X || p == P_PS4_PRO)) return ConsoleScale(display::g_h, 1620.0);
+  if (d == D_RES && p == P_PS4) return ConsoleScale(display::g_h, 1080.0);
+  return kPresetLevel[d][p >= 0 && p < kPresetCount ? p : 0];
+}
 // Row d differs from the current preset (an override rule is needed).
 static bool Custom(int d) { return g_detail[d] != PresetLevel(d, g_preset); }
 
@@ -543,8 +568,9 @@ struct MenuItem {           // layout used by exe+0x340DB0 (AddItem) and the bui
 };
 static_assert(sizeof(MenuItem) == 0x40, "menu item layout");
 
-static const char *const kPresetKeys[] = {"ID_RL_Q_CONSOLE", "ID_RL_Q_ULTRALOW", "ID_RL_Q_LOW",
-                                          "ID_RL_Q_MEDIUM", "ID_RL_Q_HIGH", "ID_RL_Q_ULTRA"};
+static const char *const kPresetKeys[kPresetCount] = {"ID_RL_Q_XBOXONE", "ID_RL_Q_PS4", "ID_RL_Q_XBOXONEX", "ID_RL_Q_PS4PRO",
+                                                     "ID_RL_Q_VERYLOW", "ID_RL_Q_LOW", "ID_RL_Q_MEDIUM", "ID_RL_Q_HIGH",
+                                                     "ID_RL_Q_ULTRA"};  // kPresetOrder
 static const char *const kOnOffKeys[] = {"ID_RL_OFF", "ID_RL_ON"};
 enum : uint32_t { kIdQuality = 0x52, kIdFps = 0x53, kIdVsync = 0x54, kIdDetail0 = 0x55, kIdUpscaler = 0x5D,
                   kIdWinMode = 0x5E, kIdAspect = 0x5F, kIdDisplayRes = 0x60 };
@@ -690,9 +716,8 @@ static void OnDisplayRes(float value, int) {
   SaveDisplaySize();
 }
 
-static void OnQuality(float value, int) {
-  LONG p = ListIndex(value, kPresetCount);
-  if (p == g_preset) return;
+static void SetPreset(LONG p) {
+  if (p < 0 || p >= kPresetCount || p == g_preset) return;
   g_preset = p;
   for (int d = 0; d < D_COUNT; ++d) { g_detail[d] = PresetLevel(d, p); SaveDetail(d); }
   BuildRules();
@@ -702,6 +727,7 @@ static void OnQuality(float value, int) {
   SaveIni();
   log_line("[gfx] graphics quality -> %s (detail rows moved to its levels)\r\n", g_qcName);
 }
+static void OnQuality(float value, int) { SetPreset(kPresetOrder[ListIndex(value, kPresetCount)]); }
 static void OnFps(float value, int) {
   g_fpsIdx = ListIndex(value, kFpsCount);
   SaveIni();
@@ -745,7 +771,7 @@ static void DiagTick() {
   }
   double now = (GetTickCount64() - s_t0) / 1000.0;
   for (int i = 0; i < s_n; ++i)
-    if (s_t[i] >= 0 && now >= s_t[i]) { s_t[i] = -1; log_line("[gfx] test switch -> preset %d\r\n", s_v[i]); OnQuality((float)s_v[i], 0); }
+    if (s_t[i] >= 0 && now >= s_t[i]) { s_t[i] = -1; log_line("[gfx] test switch -> preset %d\r\n", s_v[i]); SetPreset(s_v[i]); }
 }
 template <int D> static void OnDetailRow(float value, int) { OnDetail(D, value); }
 static void *const kDetailCallbacks[D_COUNT] = {
@@ -773,7 +799,7 @@ static void AddRows(void *page) {
   add(page, &it);
 
   it.name = "ID_RL_GFX_QUALITY"; it.callback = (void *)&OnQuality; it.id = kIdQuality;
-  it.values = kPresetKeys; it.count = kPresetCount; it.value = (float)g_preset;
+  it.values = kPresetKeys; it.count = kPresetCount; it.value = (float)PresetRow(g_preset);
   add(page, &it);
   for (int d = 0; d < D_COUNT; ++d) {
     it.name = kDetail[d].name; it.callback = kDetailCallbacks[d]; it.id = kIdDetail0 + d;
