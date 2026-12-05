@@ -81,6 +81,61 @@ static bool PortFilesNextToLauncher()
     return true;
 }
 
+static bool SyncReadFile(const wchar_t *path, std::vector<BYTE> &out)
+{
+    out.clear();
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER sz = {};
+    bool ok = GetFileSizeEx(h, &sz) && sz.QuadPart < (1ll << 31);
+    if (ok) {
+        out.resize((size_t)sz.QuadPart);
+        DWORD got = 0;
+        ok = out.empty() || (ReadFile(h, out.data(), (DWORD)out.size(), &got, nullptr) && got == out.size());
+    }
+    CloseHandle(h);
+    return ok;
+}
+
+// The game loads the port DLLs from its own folder, while the launcher may live in another one (GamePath in
+// onrush.ini, e.g. a new release extracted next to the old one). Launcher and DLLs are one version (they talk
+// through onrush.ini and environment variables), so before the game starts the launcher's own copies replace the
+// ones in the game folder that differ. Only these files: the game folder keeps its saves, photos and shader cache.
+static const wchar_t *kSyncedPortFiles[] = { L"d3d12_x.dll", L"kernelx.dll", L"combase.dll", L"EtwPlus.dll", L"MMDevAPI.dll",
+                                             L"rl_dlss.dll", L"nvngx_dlss.dll", L"amd_fidelityfx_loader_dx12.dll",
+                                             L"amd_fidelityfx_upscaler_dx12.dll" };
+static bool SyncPortFiles(const wchar_t *gameDir, std::wstring &err)
+{
+    wchar_t a[MAX_PATH], b[MAX_PATH];
+    if (!GetFullPathNameW(gameDir, MAX_PATH, a, nullptr) || !GetFullPathNameW(g_exeDir, MAX_PATH, b, nullptr)) return true;
+    PathRemoveBackslashW(a); PathRemoveBackslashW(b);
+    if (_wcsicmp(a, b) == 0 || !PortFilesNextToLauncher()) return true;
+    std::wstring updated;
+    std::vector<BYTE> mine, theirs;
+    for (const wchar_t *f : kSyncedPortFiles)
+    {
+        wchar_t src[MAX_PATH], dst[MAX_PATH], tmp[MAX_PATH];
+        swprintf_s(src, MAX_PATH, L"%ls\\%ls", b, f);
+        swprintf_s(dst, MAX_PATH, L"%ls\\%ls", a, f);
+        if (!SyncReadFile(src, mine)) continue;                 // optional file this release does not have
+        if (SyncReadFile(dst, theirs) && theirs == mine) continue;
+        swprintf_s(tmp, MAX_PATH, L"%ls.new", dst);
+        if (!CopyFileW(src, tmp, FALSE) || !MoveFileExW(tmp, dst, MOVEFILE_REPLACE_EXISTING))
+        {
+            DWORD e = GetLastError();
+            DeleteFileW(tmp);
+            wchar_t m[512];
+            swprintf_s(m, 512, L"%ls (erro %lu)", f, e);
+            err = m;
+            LogPrintf(L"[Setup] não foi possível atualizar %ls em %ls (erro %lu)\r\n", f, a, e);
+            return false;
+        }
+        updated += updated.empty() ? f : (std::wstring(L", ") + f);
+    }
+    if (!updated.empty()) LogPrintf(L"[Setup] port atualizado na pasta do jogo %ls: %ls\r\n", a, updated.c_str());
+    return true;
+}
+
 // NTFS junction (mount point) link -> target; no admin rights needed.
 static bool CreateJunction(const wchar_t *link, const wchar_t *target)
 {

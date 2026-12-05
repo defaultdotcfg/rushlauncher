@@ -125,7 +125,7 @@ enum UiStr {
     S_SETUP_ASK, S_SETUP_FAIL, S_SETUP_NOPORT, S_UPD_ASK_INSTALL, S_UPD_DL, S_UPD_GAMERUN, S_UPD_DLFAIL,
     S_HOME_TITLE, S_HOME_HINT, S_INSTALL_TITLE, S_INSTALL_HINT, S_INSTALL_READY, S_INSTALL_MISSING,
     S_PATCH_ASK, S_PICK_PATCH, S_BAD_PATCH, S_PATCH_CONFIRM, S_PATCH_PROGRESS, S_PATCH_FAIL, S_HOME_PROFILE, S_HOME_PLAYTIME,
-    S_MINIMIZE, S_THEME, S_THEME_DARK, S_THEME_LIGHT, S_TAB_SETTINGS, S_OLD_GAME, S_LOST_COPY, S_ASPECT, S_GFXDIAG, S_REPORT, S_REPORT_OK, S_REPORT_FAIL, S_COUNT
+    S_MINIMIZE, S_THEME, S_THEME_DARK, S_THEME_LIGHT, S_TAB_SETTINGS, S_OLD_GAME, S_LOST_COPY, S_ASPECT, S_GFXDIAG, S_REPORT, S_REPORT_OK, S_REPORT_FAIL, S_PORT_SYNC_FAIL, S_COUNT
 };
 static const wchar_t *kUiStr[S_COUNT][3] = {
     { L"CONFIGURAÇÕES", L"SETTINGS", L"CONFIGURACIÓN" },
@@ -239,6 +239,9 @@ static const wchar_t *kUiStr[S_COUNT][3] = {
     { L"[LAUNCHER] Relatório criado: %ls (envie esse arquivo junto com o problema)\r\n", L"[LAUNCHER] Report created: %ls (send this file with your issue)\r\n",
       L"[LAUNCHER] Informe creado: %ls (envía este archivo junto con el problema)\r\n" },
     { L"[LAUNCHER] Não foi possível criar o relatório (%ls)\r\n", L"[LAUNCHER] Could not create the report (%ls)\r\n", L"[LAUNCHER] No se pudo crear el informe (%ls)\r\n" },
+    { L"Não foi possível atualizar os arquivos do port na pasta do jogo:\n%ls\n\n%ls\n\nFeche o jogo (e outros launchers abertos) e tente de novo.",
+      L"Could not update the port files in the game folder:\n%ls\n\n%ls\n\nClose the game (and any other open launcher) and try again.",
+      L"No se pudieron actualizar los archivos del port en la carpeta del juego:\n%ls\n\n%ls\n\nCierra el juego (y otros launchers abiertos) e inténtalo de nuevo." },
 };
 static const wchar_t *T(UiStr s) { return kUiStr[s][g_uiLang]; }
 
@@ -1420,6 +1423,16 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             }
             if (!GamePacksReachable(g_gameDirShown) && !RelinkGameCopy(hwnd, g_gameDirShown)) return 0;
             if (!EnsureFinalGameVersion(hwnd, g_gameDirShown)) return 0;
+            {
+                std::wstring err;
+                if (!SyncPortFiles(g_gameDirShown, err))
+                {
+                    wchar_t msg[1024];
+                    swprintf_s(msg, 1024, T(S_PORT_SYNC_FAIL), g_gameDirShown, err.c_str());
+                    MessageBoxW(hwnd, msg, L"ONRUSH", MB_ICONWARNING);
+                    return 0;
+                }
+            }
             if (FileExistsIn(g_gameDirShown, L"game_release_xbox.exe") &&
                 (!FileExistsIn(g_gameDirShown, L"onrush-pc.exe") || GameExeOutdated(g_gameDirShown) || GameExeIconStale(g_gameDirShown)) && BrandGameExe(g_gameDirShown))
                 LogPrintf(L"[Setup] onrush-pc.exe criado a partir de game_release_xbox.exe\r\n");

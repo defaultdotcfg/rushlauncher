@@ -3,6 +3,7 @@
 ## Próxima versão
 
 ### Correções
+- Quando o launcher fica numa pasta diferente da pasta do jogo (por exemplo, um zip novo extraído ao lado do antigo), ele agora atualiza os arquivos do port na pasta do jogo antes de abrir.
 - Corrigido o jogo fechando nos primeiros minutos em placas de vídeo AMD.
 - Com o jogo instalado nos discos D:, S: ou T:, os saves, as fotos e o registro voltam a ser gravados (resolve o erro ao salvar).
 - O launcher volta a aceitar cópias do jogo que ainda não têm a atualização final e oferece a atualização, em vez de dizer que a pasta não tem o ONRUSH.
