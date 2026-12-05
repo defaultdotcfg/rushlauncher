@@ -8560,11 +8560,16 @@ static void BufRange_Add(ID3D12Resource *r) {
   o->Release();
 }
 // Bytes from `va` to the end of the live buffer that contains it (0 if no buffer does).
-static UINT64 BufRange_Avail(UINT64 va) {
+static UINT64 BufRange_Avail(UINT64 va, UINT64 *start = nullptr, UINT64 *end = nullptr) {
   UINT64 avail = 0;
   AcquireSRWLockShared(&g_bufRangeLock);
   auto it = g_bufRanges.upper_bound(va);
-  if (it != g_bufRanges.begin()) { --it; if (va < it->second.end) avail = it->second.end - va; }
+  if (it != g_bufRanges.begin()) {
+    --it;
+    if (start) *start = it->first;
+    if (end) *end = it->second.end;
+    if (va < it->second.end) avail = it->second.end - va;
+  }
   ReleaseSRWLockShared(&g_bufRangeLock);
   return avail;
 }
@@ -8836,6 +8841,16 @@ static void RecordRsCbvSlots(void* rs, const D3D12_ROOT_SIGNATURE_DESC* d) {
   }
   AcquireSRWLockExclusive(&g_RsCbvLock); g_RsCbvSlots[rs] = std::move(v); ReleaseSRWLockExclusive(&g_RsCbvLock);
 }
+// CreateConstantBufferView for a converted V#. The AMD driver has crashed inside this call (amdxc64.dll+0x316454,
+// read at -1) on views of live buffers; until the cause is known the failure is caught, the slot gets a null view
+// and the log says which view the driver refused.
+static bool CreateCbvGuarded(const D3D12_CONSTANT_BUFFER_VIEW_DESC *cd, SIZE_T cpu) {
+  D3D12_CPU_DESCRIPTOR_HANDLE hnd; hnd.ptr = cpu;
+  __try { g_TrueCreateCBV(g_pMainDevice, cd, hnd); return true; }
+  __except (EXCEPTION_EXECUTE_HANDLER) {}
+  __try { g_TrueCreateCBV(g_pMainDevice, nullptr, hnd); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+  return false;
+}
 static bool FixOneRawCbv(SIZE_T cpu, UINT64 gpu, UINT k) {
   uint32_t w[4];
   __try { memcpy(w, (const void *)cpu, 16); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
@@ -8845,7 +8860,15 @@ static bool FixOneRawCbv(SIZE_T cpu, UINT64 gpu, UINT k) {
   UINT64 sz = (UINT64)w[2] * 16ull + (base - cd.BufferLocation); sz = (sz + 255ull) & ~255ull; if (sz > 65536ull) sz = 65536ull;
   // the view must stay inside the buffer it starts in (see g_bufRanges); an address no live buffer owns gets a
   // null view, which reads zeros
-  const UINT64 avail = BufRange_Avail(cd.BufferLocation) & ~255ull;
+  UINT64 rs = 0, re = 0;
+  const UINT64 avail = BufRange_Avail(cd.BufferLocation, &rs, &re) & ~255ull;
+  static volatile LONG s_diag = 0;
+  const LONG diag = InterlockedIncrement(&s_diag);
+  if (diag <= 24)
+    log_line("[rawdesc] pre #%ld k=%u dest=%llX table=%llX v#=%08X %08X %08X %08X va=%llX size=%llu buffer=[%llX,%llX) avail=%llu\r\n",
+             (long)diag, k, (unsigned long long)cpu, (unsigned long long)gpu, w[0], w[1], w[2], w[3],
+             (unsigned long long)cd.BufferLocation, (unsigned long long)sz, (unsigned long long)rs, (unsigned long long)re,
+             (unsigned long long)avail);
   if (sz > avail) {
     static volatile LONG s_clamped = 0;
     if (InterlockedIncrement(&s_clamped) <= 8)
@@ -8854,8 +8877,15 @@ static bool FixOneRawCbv(SIZE_T cpu, UINT64 gpu, UINT k) {
     sz = avail;
   }
   cd.SizeInBytes = (UINT)sz;
-  D3D12_CPU_DESCRIPTOR_HANDLE hnd; hnd.ptr = cpu;
-  g_TrueCreateCBV(g_pMainDevice, sz ? &cd : nullptr, hnd);
+  if (!CreateCbvGuarded(sz ? &cd : nullptr, cpu)) {
+    static volatile LONG s_refused = 0;
+    const LONG r = InterlockedIncrement(&s_refused);
+    if (r <= 24 || (r & 0xFFF) == 0)
+      log_line("[rawdesc] driver refused CBV #%ld va=%llX size=%llu dest=%llX buffer=[%llX,%llX): null view\r\n", (long)r,
+               (unsigned long long)cd.BufferLocation, (unsigned long long)sz, (unsigned long long)cpu, (unsigned long long)rs,
+               (unsigned long long)re);
+    return true;
+  }
   if (!sz) return true;
   DescTrack_SetCbv(cpu, base);
   static volatile LONG s_fixed = 0; LONG c = InterlockedIncrement(&s_fixed);
