@@ -3,6 +3,7 @@
 ## Próxima versão
 
 ### Correções
+- Corrigido o jogo fechando nos primeiros minutos em placas de vídeo AMD.
 - Com o jogo instalado nos discos D:, S: ou T:, os saves, as fotos e o registro voltam a ser gravados (resolve o erro ao salvar).
 - O launcher volta a aceitar cópias do jogo que ainda não têm a atualização final e oferece a atualização, em vez de dizer que a pasta não tem o ONRUSH.
 - Corrigido o jogo fechando ao entrar no modo foto ou ao trocar a qualidade gráfica.

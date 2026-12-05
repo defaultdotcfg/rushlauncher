@@ -32,6 +32,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string>
+#include <map>
 #include <unordered_map>
 #include <set>
 #include <unordered_set>
@@ -8519,6 +8520,55 @@ static void DeferReleaseTick() {
     if (s != s_lastHub) { log_line("[race] exe+0x3B0D2E: %ld hub widget update(s) skipped (null) so far (frame %ld)\r\n", (long)s, (long)f); s_lastHub = s; } }
 }
 
+// GPU address ranges of the live buffers. On Xbox the game's buffers sit next to each other in its own heaps, so a
+// constant buffer V# may cover more bytes than the buffer it starts in; on PC every buffer is its own resource and a
+// CBV must stay inside it (the AMD driver looks the whole range up and crashes on an address no resource owns).
+// A range is dropped when its resource is destroyed: a private-data object attached to the resource is released then.
+struct BufRange { UINT64 end; void *owner; };
+static std::map<UINT64, BufRange> g_bufRanges;
+static SRWLOCK g_bufRangeLock = SRWLOCK_INIT;
+static const GUID kBufRangeGuid = { 0x6b1f3c2a, 0x4d1e, 0x4a7b, { 0x9e, 0x51, 0x2c, 0x77, 0x0a, 0x13, 0xd4, 0x58 } };
+struct BufRangeOwner : IUnknown {
+  volatile LONG refs = 1; UINT64 va = 0;
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **pp) override {
+    if (iid == __uuidof(IUnknown)) { *pp = this; AddRef(); return S_OK; }
+    *pp = nullptr; return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&refs); }
+  ULONG STDMETHODCALLTYPE Release() override {
+    LONG r = InterlockedDecrement(&refs);
+    if (r == 0) {
+      AcquireSRWLockExclusive(&g_bufRangeLock);
+      auto it = g_bufRanges.find(va);
+      if (it != g_bufRanges.end() && it->second.owner == this) g_bufRanges.erase(it);
+      ReleaseSRWLockExclusive(&g_bufRangeLock);
+      delete this;
+    }
+    return (ULONG)r;
+  }
+};
+static void BufRange_Add(ID3D12Resource *r) {
+  D3D12_RESOURCE_DESC d = r->GetDesc();
+  if (d.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || !d.Width) return;
+  UINT64 va = g_TrueGetGPUVirtualAddress ? g_TrueGetGPUVirtualAddress(r) : r->GetGPUVirtualAddress();
+  if (!va) return;
+  BufRangeOwner *o = new BufRangeOwner(); o->va = va;
+  AcquireSRWLockExclusive(&g_bufRangeLock);
+  g_bufRanges[va] = { va + d.Width, o };
+  ReleaseSRWLockExclusive(&g_bufRangeLock);
+  r->SetPrivateDataInterface(kBufRangeGuid, o);   // the resource holds the owner until it is destroyed
+  o->Release();
+}
+// Bytes from `va` to the end of the live buffer that contains it (0 if no buffer does).
+static UINT64 BufRange_Avail(UINT64 va) {
+  UINT64 avail = 0;
+  AcquireSRWLockShared(&g_bufRangeLock);
+  auto it = g_bufRanges.upper_bound(va);
+  if (it != g_bufRanges.begin()) { --it; if (va < it->second.end) avail = it->second.end - va; }
+  ReleaseSRWLockShared(&g_bufRangeLock);
+  return avail;
+}
+
 static void WrapResource(void **ppResource) {
   if (!ppResource || !*ppResource)
     return;
@@ -8537,6 +8587,7 @@ static void WrapResource(void **ppResource) {
     g_WrappedResourceVtable[11] = (void *)&HookedResourceGetGPUVirtualAddress;
   }
   *(void ***)(*ppResource) = g_WrappedResourceVtable;
+  BufRange_Add((ID3D12Resource *)*ppResource);
   log_line("[d3d12_x] Wrapped ID3D12Resource %p vtable (Slots 8 Map, 9 Unmap, "
            "11 GetGPUVirtualAddress fallback)\r\n",
            *ppResource);
@@ -8791,9 +8842,21 @@ static bool FixOneRawCbv(SIZE_T cpu, UINT64 gpu, UINT k) {
   if (w[3] != 0x0002403Cu || ((w[1] >> 16) & 0x3FFFu) != 16u || w[2] == 0 || w[2] > 4096u) return true;
   UINT64 base = (UINT64)w[0] | ((UINT64)(w[1] & 0xFFFFu) << 32);
   D3D12_CONSTANT_BUFFER_VIEW_DESC cd = {}; cd.BufferLocation = base & ~255ull;
-  UINT64 sz = (UINT64)w[2] * 16ull + (base - cd.BufferLocation); sz = (sz + 255ull) & ~255ull; if (sz > 65536ull) sz = 65536ull; cd.SizeInBytes = (UINT)sz;
+  UINT64 sz = (UINT64)w[2] * 16ull + (base - cd.BufferLocation); sz = (sz + 255ull) & ~255ull; if (sz > 65536ull) sz = 65536ull;
+  // the view must stay inside the buffer it starts in (see g_bufRanges); an address no live buffer owns gets a
+  // null view, which reads zeros
+  const UINT64 avail = BufRange_Avail(cd.BufferLocation) & ~255ull;
+  if (sz > avail) {
+    static volatile LONG s_clamped = 0;
+    if (InterlockedIncrement(&s_clamped) <= 8)
+      log_line("[rawdesc] CBV V# va=%llX wants %llu bytes, the buffer has %llu: %s\r\n", (unsigned long long)base,
+               (unsigned long long)sz, (unsigned long long)avail, avail ? "clamped" : "null view");
+    sz = avail;
+  }
+  cd.SizeInBytes = (UINT)sz;
   D3D12_CPU_DESCRIPTOR_HANDLE hnd; hnd.ptr = cpu;
-  g_TrueCreateCBV(g_pMainDevice, &cd, hnd);
+  g_TrueCreateCBV(g_pMainDevice, sz ? &cd : nullptr, hnd);
+  if (!sz) return true;
   DescTrack_SetCbv(cpu, base);
   static volatile LONG s_fixed = 0; LONG c = InterlockedIncrement(&s_fixed);
   if (c <= 20 || (c & 0xFFFF) == 0) log_line("[rawdesc] #%ld CBV V# -> native: va=%llX size=%u (records=%u) at gpu=%llX+%u\r\n", (long)c, (unsigned long long)cd.BufferLocation, cd.SizeInBytes, w[2], (unsigned long long)gpu, k);
