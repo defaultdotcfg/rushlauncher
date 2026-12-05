@@ -1,6 +1,8 @@
 # Changelog
 
-## Próxima versão
+## v0.3.3 — pinturas de console, ícones de PlayStation e correções
+
+**Como atualizar:** o próprio launcher oferece a atualização. Também dá para descompactar este zip por cima da pasta atual.
 
 ### Novidades
 - **Jogo base e atualização:** abaixo das abas, o launcher mostra se achou o jogo base e a atualização final (verde quando achou, vermelho quando falta), com a versão de cada um. O log e o relatório trazem as mesmas duas linhas.
@@ -10,11 +12,17 @@
 
 ### Correções
 - Quando o launcher fica numa pasta diferente da pasta do jogo (por exemplo, um zip novo extraído ao lado do antigo), ele agora atualiza os arquivos do port na pasta do jogo antes de abrir.
-- Corrigido o jogo fechando nos primeiros minutos em placas de vídeo AMD.
+- Corrigido o jogo fechando nos primeiros minutos em placas de vídeo AMD. Correção feita com a ajuda do Daemon, da equipe do Project Rusher.
 - Com o jogo instalado nos discos D:, S: ou T:, os saves, as fotos e o registro voltam a ser gravados (resolve o erro ao salvar).
 - O launcher volta a aceitar cópias do jogo que ainda não têm a atualização final e oferece a atualização, em vez de dizer que a pasta não tem o ONRUSH.
 - Corrigido o jogo fechando ao entrar no modo foto ou ao trocar a qualidade gráfica.
 - Em notebooks com duas placas de vídeo, o jogo agora usa a placa dedicada (resolve a tela branca).
+
+### Agradecimentos
+- À equipe do **Project Rusher**: **Daemon**, **Nanza** e **MakaMi3rda**, pela ajuda nesta versão. Um obrigado especial ao Daemon pelos testes que levaram à correção do crash nas placas AMD.
+
+### Problemas conhecidos
+- Em algumas placas AMD a tela ainda fica branca durante as corridas. A investigação continua.
 
 ## v0.3.2 — diagnóstico gráfico mais completo
 
