@@ -12,11 +12,12 @@
 #define ID_KB_KEY2       1103
 #define ID_KB_CLEAR      1104
 #define ID_KB_DEFAULTS   1105
+#define ID_KB_ICONS      1106
 #define KB_TIMER_ID      0x7710
 #define KB_CAPTURE_MS    10000
 
 static HWND g_hTabControls = nullptr, g_hKbList = nullptr, g_hKbKey1 = nullptr, g_hKbKey2 = nullptr, g_hKbClear = nullptr,
-            g_hKbDefaults = nullptr;
+            g_hKbDefaults = nullptr, g_hKbIcons = nullptr;
 static unsigned char g_km[KM_COUNT][KM_SLOTS];
 static int g_kbCapSlot = -1;          // slot being captured (-1: none)
 static int g_kbCapAction = -1;
@@ -26,7 +27,8 @@ static int g_kbStatus = 0;            // panel message: 0 none, 1 capturing, 2 r
 static int g_kbStatusKey = 0;
 
 enum KbStr { K_TAB, K_TITLE, K_HINT, K_COL_ACTION, K_COL_KEY1, K_COL_KEY2, K_SELECTED, K_KEY1, K_KEY2, K_CLEAR, K_DEFAULTS,
-             K_CANCEL, K_CAPTURE_FMT, K_RESERVED_FMT, K_SAVED, K_RESTORED, K_CONFIRM_DEF, K_NOTE, K_NONE, K_PICK, K_COUNT };
+             K_CANCEL, K_CAPTURE_FMT, K_RESERVED_FMT, K_SAVED, K_RESTORED, K_CONFIRM_DEF, K_NOTE, K_NONE, K_PICK,
+             K_ICONS, K_ICONS_AUTO, K_ICONS_XBOX, K_ICONS_PS, K_COUNT };
 static const wchar_t *kKbStr[K_COUNT][3] = {
     { L"Controles", L"Controls", L"Controles" },
     { L"CONTROLES", L"CONTROLS", L"CONTROLES" },
@@ -53,6 +55,10 @@ static const wchar_t *kKbStr[K_COUNT][3] = {
       L"Las teclas solo funcionan con la ventana del juego activa. F11, F12, Alt+Enter y Alt+F4 quedan para el juego." },
     { L"—", L"—", L"—" },
     { L"Escolha uma ação na lista primeiro.", L"Pick an action in the list first.", L"Elige una acción en la lista primero." },
+    { L"Ícones dos botões no jogo", L"In-game button icons", L"Iconos de los botones en el juego" },
+    { L"Automático (pelo controle)", L"Automatic (by controller)", L"Automático (según el mando)" },
+    { L"Xbox", L"Xbox", L"Xbox" },
+    { L"PlayStation", L"PlayStation", L"PlayStation" },
 };
 static const wchar_t *KT(KbStr s) { return kKbStr[s][g_uiLang]; }
 
@@ -166,6 +172,25 @@ static void KbLoadInto(unsigned char km[KM_COUNT][KM_SLOTS])
 
 static void KbLoad() { KbLoadInto(g_km); }
 
+// onrush.ini [Input] ButtonIcons = Auto | Xbox | PlayStation (read by the bridge through ONRUSH_INI)
+static const wchar_t *kKbIconsIni[3] = { L"Auto", L"Xbox", L"PlayStation" };
+static int KbIconsLoad()
+{
+    wchar_t v[32];
+    GetPrivateProfileStringW(L"Input", L"ButtonIcons", L"Auto", v, 32, KbIniPath().c_str());
+    if (!_wcsicmp(v, L"Xbox")) return 1;
+    if (!_wcsicmp(v, L"PlayStation") || !_wcsicmp(v, L"PS")) return 2;
+    return 0;
+}
+
+static void KbIconsFill()
+{
+    if (!g_hKbIcons) return;
+    SendMessageW(g_hKbIcons, CB_RESETCONTENT, 0, 0);
+    for (KbStr k : { K_ICONS_AUTO, K_ICONS_XBOX, K_ICONS_PS }) SendMessageW(g_hKbIcons, CB_ADDSTRING, 0, (LPARAM)KT(k));
+    SendMessageW(g_hKbIcons, CB_SETCURSEL, KbIconsLoad(), 0);
+}
+
 static void KbSave()
 {
     std::wstring ini = KbIniPath();
@@ -238,6 +263,7 @@ static void KbApplyLanguage()
     SetWindowTextW(g_hKbKey2, g_kbCapSlot == 1 ? KT(K_CANCEL) : KT(K_KEY2));
     SetWindowTextW(g_hKbClear, KT(K_CLEAR));
     SetWindowTextW(g_hKbDefaults, KT(K_DEFAULTS));
+    KbIconsFill();
     KbRefreshList();
 }
 
@@ -332,6 +358,10 @@ static void KbCreateControls(HWND hwnd)
     g_hKbKey2 = CreateWindowW(L"BUTTON", L"", od, X, 262, W, 32, hwnd, (HMENU)ID_KB_KEY2, nullptr, nullptr);
     g_hKbClear = CreateWindowW(L"BUTTON", L"", od, X, 302, W, 32, hwnd, (HMENU)ID_KB_CLEAR, nullptr, nullptr);
     g_hKbDefaults = CreateWindowW(L"BUTTON", L"", od, X, 358, W, 32, hwnd, (HMENU)ID_KB_DEFAULTS, nullptr, nullptr);
+    g_hKbIcons = CreateWindowW(WC_COMBOBOXW, L"", WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL,
+                               X, 428, W, 200, hwnd, (HMENU)ID_KB_ICONS, nullptr, nullptr);
+    SetWindowTheme(g_hKbIcons, g_pal.dark ? L"DarkMode_CFD" : L"CFD", nullptr);
+    KbIconsFill();
     KbLoad();
     KbRefreshList();
     ListView_SetItemState(g_hKbList, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
@@ -341,7 +371,7 @@ static void KbUpdateVisibility(HWND hwnd)
 {
     bool on = g_tab == 5;
     if (!on) KbEndCapture(hwnd);
-    HWND c[] = { g_hKbList, g_hKbKey1, g_hKbKey2, g_hKbClear, g_hKbDefaults };
+    HWND c[] = { g_hKbList, g_hKbKey1, g_hKbKey2, g_hKbClear, g_hKbDefaults, g_hKbIcons };
     for (HWND h : c) if (h) ShowWindow(h, on ? SW_SHOW : SW_HIDE);
     if (on) { KbLoad(); g_kbStatus = 0; KbApplyLanguage(); }
     InvalidateRect(g_hTabControls, nullptr, TRUE);
@@ -391,21 +421,31 @@ static void KbDrawPanel(HDC hdc)
     if (msg[0])
     {
         SetTextColor(hdc, col);
-        RECT m = { X, 404, X + W, 460 };
+        RECT m = { X, 470, X + W, 510 };
         DrawTextW(hdc, msg, -1, &m, DT_LEFT | DT_WORDBREAK);
     }
     SetTextColor(hdc, COLOR_TEXT_MUTED);
-    RECT note = { X, 470, X + W, 540 };
+    RECT note = { X, 516, X + W, 600 };
     DrawTextW(hdc, KT(K_NOTE), -1, &note, DT_LEFT | DT_WORDBREAK);
+    SetTextColor(hdc, COLOR_TEXT_PRIMARY);
+    TextOutW(hdc, X, 406, KT(K_ICONS), (int)wcslen(KT(K_ICONS)));
 }
 
 static bool KbHandleCommand(HWND hwnd, int id, int code)
 {
-    (void)code;
     switch (id)
     {
     case ID_TAB_CONTROLS: PlSetTab(hwnd, 5); return true;
     case ID_KB_KEY1: KbBeginCapture(hwnd, 0); return true;
+    case ID_KB_ICONS:
+        if (code == CBN_SELCHANGE)
+        {
+            int sel = (int)SendMessageW(g_hKbIcons, CB_GETCURSEL, 0, 0);
+            if (sel >= 0 && sel < 3) WritePrivateProfileStringW(L"Input", L"ButtonIcons", kKbIconsIni[sel], KbIniPath().c_str());
+            g_kbStatus = 3;
+            KbInvalidatePanel(hwnd);
+        }
+        return true;
     case ID_KB_KEY2: KbBeginCapture(hwnd, 1); return true;
     case ID_KB_CLEAR:
     {

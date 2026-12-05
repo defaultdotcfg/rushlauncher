@@ -1046,7 +1046,7 @@ static void ApplyTheme(HWND hwnd, bool dark)
     CreateThemeBrushes();
     BOOL d = dark ? TRUE : FALSE;
     DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &d, sizeof(d));
-    HWND combos[] = { g_hUiLangCombo, g_hResCombo, g_hModeCombo, g_hAspectCombo, g_hTextLangCombo, g_hVoiceLangCombo, g_hPhotoFmtCombo, g_hThemeCombo, g_hPlCombo };
+    HWND combos[] = { g_hUiLangCombo, g_hResCombo, g_hModeCombo, g_hAspectCombo, g_hTextLangCombo, g_hVoiceLangCombo, g_hPhotoFmtCombo, g_hThemeCombo, g_hPlCombo, g_hKbIcons };
     for (HWND c : combos) if (c) SetWindowTheme(c, dark ? L"DarkMode_CFD" : L"CFD", nullptr);
     GfxApplyTheme(dark);
     HWND lists[] = { g_hLogEdit, g_hProfList, g_hPhList, g_hKbList, g_hPlList };

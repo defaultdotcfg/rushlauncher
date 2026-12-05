@@ -6821,6 +6821,77 @@ static void PatchPresentationHooks(HMODULE hExe) {
 // the ACP firmware acknowledges it. The port does not emulate the ACP, so the
 // ctor of PersistentPhase (which also creates the UI selectors and starts the
 // game's input polling) never returned. Make the loop run its pump once.
+// PlayStation button prompts. The game's data already holds input_icons:ps4_button_* (art:ui/art/input_icons, 4_GM_ARC,
+// shared by every platform); the Xbox exe only names the xbo_button_* ones, in two pointer tables in .data:
+// exe+0x1418D20 {loc tag, icon} pairs and exe+0x1432F70 (icon list). The loc texts keep their ID_XBO_INPUT_* tags,
+// only the icon each tag draws changes. onrush.ini [Input] ButtonIcons = Auto (a Sony controller, USB vendor 054C,
+// is connected at start) / Xbox / PlayStation; ONRUSH_BUTTON_ICONS overrides it.
+static bool SonyControllerConnected() {
+  UINT n = 0;
+  if (GetRawInputDeviceList(nullptr, &n, sizeof(RAWINPUTDEVICELIST)) != 0 || !n) return false;
+  std::vector<RAWINPUTDEVICELIST> list(n);
+  n = GetRawInputDeviceList(list.data(), &n, sizeof(RAWINPUTDEVICELIST));
+  if (n == (UINT)-1) return false;
+  for (UINT i = 0; i < n; ++i) {
+    if (list[i].dwType != RIM_TYPEHID) continue;
+    RID_DEVICE_INFO info = {}; info.cbSize = sizeof(info); UINT sz = sizeof(info);
+    if (GetRawInputDeviceInfoW(list[i].hDevice, RIDI_DEVICEINFO, &info, &sz) == (UINT)-1) continue;
+    // generic desktop gamepad (5) or joystick (4) from Sony
+    if (info.hid.dwVendorId == 0x054C && info.hid.usUsagePage == 1 && (info.hid.usUsage == 4 || info.hid.usUsage == 5)) return true;
+  }
+  return false;
+}
+static void PatchButtonIcons(HMODULE hExe) {
+  wchar_t mode[32] = L"Auto";
+  wchar_t ini[MAX_PATH] = {};
+  if (GetEnvironmentVariableW(L"ONRUSH_INI", ini, MAX_PATH))
+    GetPrivateProfileStringW(L"Input", L"ButtonIcons", L"Auto", mode, 32, ini);
+  GetEnvironmentVariableW(L"ONRUSH_BUTTON_ICONS", mode, 32);
+  bool ps;
+  if (!_wcsicmp(mode, L"PlayStation") || !_wcsicmp(mode, L"PS")) ps = true;
+  else if (!_wcsicmp(mode, L"Xbox")) ps = false;
+  else ps = SonyControllerConnected();
+  log_line("[icons] button icons: %ls -> %s\r\n", mode, ps ? "PlayStation" : "Xbox");
+  if (!ps) return;
+  static const char *const kMap[][2] = {
+    {"input_icons:xbo_button_a", "input_icons:ps4_button_cross"},
+    {"input_icons:xbo_button_b", "input_icons:ps4_button_circle"},
+    {"input_icons:xbo_button_x", "input_icons:ps4_button_square"},
+    {"input_icons:xbo_button_y", "input_icons:ps4_button_triangle"},
+    {"input_icons:xbo_button_view", "input_icons:ps4_button_touchpad"},
+    {"input_icons:xbo_button_l1", "input_icons:ps4_button_l1"},
+    {"input_icons:xbo_button_r1", "input_icons:ps4_button_r1"},
+    {"input_icons:xbo_button_l2", "input_icons:ps4_button_l2"},
+    {"input_icons:xbo_button_r2", "input_icons:ps4_button_r2"},
+    {"input_icons:xbo_button_l3", "input_icons:ps4_button_l3"},
+    {"input_icons:xbo_button_r3", "input_icons:ps4_button_r3"},
+    {"input_icons:xbo_button_l3_click", "input_icons:ps4_button_l3_click"},
+    {"input_icons:xbo_button_r3_click", "input_icons:ps4_button_r3_click"},
+    {"input_icons:xbo_button_dpad", "input_icons:ps4_button_dpad"},
+    {"input_icons:xbo_button_dpad_up", "input_icons:ps4_button_dpad_up"},
+    {"input_icons:xbo_button_dpad_down", "input_icons:ps4_button_dpad_down"},
+    {"input_icons:xbo_button_dpad_left", "input_icons:ps4_button_dpad_left"},
+    {"input_icons:xbo_button_dpad_right", "input_icons:ps4_button_dpad_right"},
+  };
+  static const struct { uint32_t rva, bytes; } kTables[] = {{0x01418D20, 0x200}, {0x01432F70, 0x70}};
+  const uintptr_t lo = (uintptr_t)hExe, hi = lo + 0x02000000;
+  int done = 0;
+  for (const auto &tb : kTables) {
+    const char **slot = (const char **)((uint8_t *)hExe + tb.rva);
+    const UINT count = tb.bytes / 8;
+    DWORD old = 0;
+    if (!VirtualProtect(slot, tb.bytes, PAGE_READWRITE, &old)) continue;
+    for (UINT i = 0; i < count; ++i) {
+      const char *s = slot[i];
+      if ((uintptr_t)s < lo || (uintptr_t)s >= hi) continue;
+      for (const auto &m : kMap)
+        if (!strcmp(s, m[0])) { slot[i] = m[1]; ++done; break; }
+    }
+    VirtualProtect(slot, tb.bytes, old, &old);
+  }
+  log_line("[icons] %d Xbox button icons pointed at the PlayStation ones\r\n", done);
+}
+
 // Set ONRUSH_ACP_WAIT=1 to keep the original behaviour.
 static void PatchAcpWait(HMODULE hExe) {
   char v[8] = {};
@@ -7626,6 +7697,7 @@ static void PatchGameFreeThunk(HMODULE hExe) {
 
 static void PatchAllocThunk(HMODULE hExe) {
   PatchAcpWait(hExe);
+  PatchButtonIcons(hExe);
   PatchWwiseDeviceStateMask(hExe);
   HookWwiseSinkInit(hExe);
   HookTeamSetup(hExe);
