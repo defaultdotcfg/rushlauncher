@@ -616,13 +616,8 @@ static void PlDrawHero(Gdiplus::Graphics &g)
     g.DrawString(PT(P_HINT), -1, &fSmall, Gdiplus::PointF(220, UI_H - 32), &muted);
     Gdiplus::SolidBrush rail(GPC(COLOR_BG_MAIN));
     g.FillRectangle(&rail, 0, 0, 216, UI_H);
-    Gdiplus::SolidBrush ready(Gdiplus::Color(255, 145, 195, 133));
-    Gdiplus::SolidBrush missing(Gdiplus::Color(255, 220, 86, 62));
     DrawRailBrand(g);
-    g.DrawString(T(S_GAMEDIR), -1, &fSmall, Gdiplus::PointF(24, 470), &muted);
-    const wchar_t *gameStatus = g_gameRunning ? T(S_RUNNING) : (g_gameDirOk ? T(S_READY) : T(S_NOTFOUND));
-    g.FillEllipse(g_gameDirOk ? &ready : &missing, 24, 498, 8, 8);
-    g.DrawString(gameStatus, -1, &fSmall, Gdiplus::PointF(40, 492), &white);
+    DrawRailGameStatus(g);
 }
 
 static void PlDrawPanel(HDC hdc)

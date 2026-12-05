@@ -100,6 +100,9 @@ static HWND g_hDiscordChk = nullptr;
 static HWND g_hAdvBtn = nullptr, g_hLogBtn = nullptr, g_hClearLogBtn = nullptr, g_hCopyLogBtn = nullptr, g_hReportBtn = nullptr, g_hGfxDiagChk = nullptr;
 static bool g_gameDirOk = false;
 static wchar_t g_gameDirShown[MAX_PATH] = {};
+// What the launcher finds of the player's copy (rail, above the status): the base game and the final update.
+struct GameCopyStatus { bool baseOk = false, updOk = false; std::wstring baseVer, updVer; };
+static GameCopyStatus g_copyStatus;
 static HFONT g_hFontSmallCaps = nullptr, g_hFontPlay = nullptr;
 
 // ---- Launcher language (pt / en / es) -------------------------------------------------------
@@ -125,7 +128,8 @@ enum UiStr {
     S_SETUP_ASK, S_SETUP_FAIL, S_SETUP_NOPORT, S_UPD_ASK_INSTALL, S_UPD_DL, S_UPD_GAMERUN, S_UPD_DLFAIL,
     S_HOME_TITLE, S_HOME_HINT, S_INSTALL_TITLE, S_INSTALL_HINT, S_INSTALL_READY, S_INSTALL_MISSING,
     S_PATCH_ASK, S_PICK_PATCH, S_BAD_PATCH, S_PATCH_CONFIRM, S_PATCH_PROGRESS, S_PATCH_FAIL, S_HOME_PROFILE, S_HOME_PLAYTIME,
-    S_MINIMIZE, S_THEME, S_THEME_DARK, S_THEME_LIGHT, S_TAB_SETTINGS, S_OLD_GAME, S_LOST_COPY, S_ASPECT, S_GFXDIAG, S_REPORT, S_REPORT_OK, S_REPORT_FAIL, S_PORT_SYNC_FAIL, S_COUNT
+    S_MINIMIZE, S_THEME, S_THEME_DARK, S_THEME_LIGHT, S_TAB_SETTINGS, S_OLD_GAME, S_LOST_COPY, S_ASPECT, S_GFXDIAG, S_REPORT, S_REPORT_OK, S_REPORT_FAIL, S_PORT_SYNC_FAIL,
+    S_BASE_GAME, S_GAME_UPDATE, S_COPY_MISSING, S_UPD_MISSING, S_NEED_UPDATE, S_COUNT
 };
 static const wchar_t *kUiStr[S_COUNT][3] = {
     { L"CONFIGURAÇÕES", L"SETTINGS", L"CONFIGURACIÓN" },
@@ -242,6 +246,11 @@ static const wchar_t *kUiStr[S_COUNT][3] = {
     { L"Não foi possível atualizar os arquivos do port na pasta do jogo:\n%ls\n\n%ls\n\nFeche o jogo (e outros launchers abertos) e tente de novo.",
       L"Could not update the port files in the game folder:\n%ls\n\n%ls\n\nClose the game (and any other open launcher) and try again.",
       L"No se pudieron actualizar los archivos del port en la carpeta del juego:\n%ls\n\n%ls\n\nCierra el juego (y otros launchers abiertos) e inténtalo de nuevo." },
+    { L"Jogo base", L"Base game", L"Juego base" },
+    { L"Atualização", L"Update", L"Actualización" },
+    { L"não encontrado", L"not found", L"no encontrado" },
+    { L"não aplicada", L"not applied", L"no aplicada" },
+    { L"Falta a atualização", L"Update missing", L"Falta la actualización" },
 };
 static const wchar_t *T(UiStr s) { return kUiStr[s][g_uiLang]; }
 
@@ -412,6 +421,7 @@ static bool GameDirLooksValid(const wchar_t *dir)
 }
 
 static bool GameDirIsReady(const wchar_t *dir);
+static GameCopyStatus ReadGameCopyStatus(const wchar_t *gameDir);
 static void RefreshGameDirStatus(HWND hwnd)
 {
     wchar_t edit[MAX_PATH] = {};
@@ -420,6 +430,7 @@ static void RefreshGameDirStatus(HWND hwnd)
     wcscpy_s(tmp.gamePath, MAX_PATH, edit);
     GetEffectiveGameDir(&tmp, g_gameDirShown, MAX_PATH);
     g_gameDirOk = GameDirIsReady(g_gameDirShown);
+    g_copyStatus = ReadGameCopyStatus(g_gameDirShown);
     InvalidateRect(hwnd, nullptr, FALSE);
 }
 
@@ -585,6 +596,29 @@ static void LayoutLog(HWND hwnd)
     InvalidateRect(hwnd, &rc, FALSE);
 }
 
+// Rail, under the tabs: the game folder's status, with the base game and the final update above it (green when
+// found, red when not) so a player sees at once which of the two pieces is missing.
+static void DrawRailGameStatus(Gdiplus::Graphics &g)
+{
+    Gdiplus::FontFamily ff(L"Segoe UI");
+    Gdiplus::Font fSmall(&ff, 12, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::SolidBrush orange(GPC(COLOR_ACCENT_ORANGE)), white(GPC(COLOR_TEXT_PRIMARY)), muted(GPC(COLOR_TEXT_MUTED)),
+        green(GPC(COLOR_ACCENT_GREEN)), red(GPC(COLOR_ACCENT_RED));
+    g.DrawString(T(S_GAMEDIR), -1, &fSmall, Gdiplus::PointF(24, 470), &muted);
+    wchar_t line[96];
+    const GameCopyStatus &cs = g_copyStatus;
+    swprintf_s(line, L"%ls %ls", T(S_BASE_GAME), cs.baseOk ? (cs.baseVer.empty() ? L"" : cs.baseVer.c_str()) : T(S_COPY_MISSING));
+    g.FillEllipse(cs.baseOk ? &green : &red, 24, 498, 8, 8);
+    g.DrawString(line, -1, &fSmall, Gdiplus::PointF(40, 492), &muted);
+    swprintf_s(line, L"%ls %ls", T(S_GAME_UPDATE), cs.updOk ? cs.updVer.c_str() : T(S_UPD_MISSING));
+    g.FillEllipse(cs.updOk ? &green : &red, 24, 520, 8, 8);
+    g.DrawString(line, -1, &fSmall, Gdiplus::PointF(40, 514), &muted);
+    const bool ready = g_gameDirOk && cs.updOk;
+    const wchar_t *status = g_gameRunning ? T(S_RUNNING) : ready ? T(S_READY) : (cs.baseOk && !cs.updOk) ? T(S_NEED_UPDATE) : T(S_NOTFOUND);
+    g.FillEllipse(g_gameRunning ? &orange : ready ? &green : &red, 24, 548, 8, 8);
+    g.DrawString(status, -1, &fSmall, Gdiplus::PointF(40, 542), &white);
+}
+
 #include "graphics_ui.inc"
 #include "playlist_ui.inc"
 #include "profiles_ui.inc"
@@ -629,11 +663,7 @@ static void DrawHero(HDC hdc)
     Gdiplus::SolidBrush rail(GPC(COLOR_BG_MAIN));
     g.FillRectangle(&rail, 0, 0, 216, UI_H);
     DrawRailBrand(g);
-    g.DrawString(T(S_GAMEDIR), -1, &fSmall, Gdiplus::PointF(24, 470), &muted);
-    const wchar_t *status = g_gameRunning ? T(S_RUNNING) : (g_gameDirOk ? T(S_READY) : T(S_NOTFOUND));
-    Gdiplus::SolidBrush *dot = g_gameRunning ? &orange : (g_gameDirOk ? &green : &red);
-    g.FillEllipse(dot, 24, 498, 8, 8);
-    g.DrawString(status, -1, &fSmall, Gdiplus::PointF(40, 492), &white);
+    DrawRailGameStatus(g);
 }
 
 static void DrawPanel(HDC hdc)
@@ -651,7 +681,7 @@ static void DrawPanel(HDC hdc)
         RECT card = { UI_PANEL_X, 64, UI_PANEL_X + UI_PANEL_W, 250 };
         FillRound(hdc, card, 14, g_pal.homeCard, COLOR_BORDER);
         SelectObject(hdc, g_hFontUIBold); SetTextColor(hdc, COLOR_TEXT_PRIMARY);
-        const wchar_t *st = g_gameRunning ? T(S_RUNNING) : (g_gameDirOk ? T(S_READY) : T(S_NOTFOUND));
+        const wchar_t *st = g_gameRunning ? T(S_RUNNING) : (g_gameDirOk && g_copyStatus.updOk) ? T(S_READY) : (g_copyStatus.baseOk && !g_copyStatus.updOk) ? T(S_NEED_UPDATE) : T(S_NOTFOUND);
         TextOutW(hdc, UI_PANEL_X + 22, 90, st, (int)wcslen(st));
         SelectObject(hdc, g_hFontUI); SetTextColor(hdc, COLOR_TEXT_MUTED);
         const wchar_t *homeHint = T(S_HOME_HINT);
@@ -1157,6 +1187,11 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         LogPrintf(L"Pasta do jogo: %ls\r\n\r\n", initialGameDir);
         for (const auto &p : CheckPrerequisites(initialGameDir))
             LogPrintf(L"  [%ls] %ls (%ls)\r\n", p.found ? L" OK " : L"FALTA", p.name, p.file);
+        {   // the same two lines as the rail: base game and final update of the copy the launcher found
+            const GameCopyStatus cs = ReadGameCopyStatus(initialGameDir);
+            LogPrintf(L"  [%ls] Jogo base %ls\r\n", cs.baseOk ? L" OK " : L"FALTA", cs.baseVer.empty() ? L"(versão desconhecida)" : cs.baseVer.c_str());
+            LogPrintf(L"  [%ls] Atualização %ls\r\n", cs.updOk ? L" OK " : L"FALTA", cs.updOk ? cs.updVer.c_str() : L"(não aplicada)");
+        }
         // "RushLauncher.exe -prepshaders": run only the shader/pipeline preparation and exit
         // "RushLauncher.exe -autolaunch": press JOGAR on start (automated tests of the real launcher path)
         if (wcsstr(GetCommandLineW(), L"-prepshaders") || wcsstr(GetCommandLineW(), L"-autolaunch"))
@@ -1438,6 +1473,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 LogPrintf(L"[Setup] onrush-pc.exe criado a partir de game_release_xbox.exe\r\n");
             if (g_hPrepWnd) return 0;  // already preparing
             // shader/pipeline preparation first (popup with progress, the game is not opened for it); the game starts on WM_SHADER_PREP_DONE
+            RefreshGameDirStatus(hwnd);   // the steps above may have set up or patched the copy
             BeginShaderPrep(hwnd, true);
             return 0;
         case ID_VSYNC_CHK: g_vsyncOn = !g_vsyncOn; InvalidateRect((HWND)lParam, nullptr, TRUE); return 0;

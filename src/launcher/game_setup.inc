@@ -383,6 +383,39 @@ static bool GameCopyIsFinal(const wchar_t *mount)
     return GameCopyVersion(mount) == kFinalVersion && FileExistsIn(mount, L"dat\\index\\dat.ndx");
 }
 
+// Version in an Xbox package folder name (ONRUSH_1.0.64980.34_x64__62ktj6msykznt), "" if the name has none.
+static std::wstring PackageFolderVersion(const wchar_t *root)
+{
+    std::wstring name = PathFindFileNameW(root);
+    for (size_t i = name.find(L'_'); i != std::wstring::npos; i = name.find(L'_', i + 1))
+    {
+        size_t j = i + 1, dots = 0;
+        while (j < name.size() && (iswdigit(name[j]) || name[j] == L'.')) dots += name[j++] == L'.';
+        if (dots == 3 && j > i + 1 && j < name.size() && name[j] == L'_') return name.substr(i + 1, j - i - 1);
+    }
+    return L"";
+}
+
+// Base game and final update as the launcher finds them: the same checks PLAY makes (GameDirIsReady,
+// GamePacksReachable, EnsureFinalGameVersion), on the game folder or, before it is set up, on the copy it names.
+static GameCopyStatus ReadGameCopyStatus(const wchar_t *gameDir)
+{
+    GameCopyStatus s;
+    if (!gameDir || !gameDir[0]) return s;
+    wchar_t mount[MAX_PATH] = {}, root[MAX_PATH] = {};
+    const bool haveCopy = SourceCopyOf(gameDir, mount, root);
+    const wchar_t *dir = GameDirIsReady(gameDir) || !haveCopy ? gameDir : mount;
+    const bool exe = FileExistsIn(dir, L"game_release_xbox.exe") || FileExistsIn(dir, L"onrush-pc.exe");
+    std::wstring ver = GameCopyVersion(dir);
+    if (ver.empty() && haveCopy) ver = GameCopyVersion(mount);
+    s.baseOk = exe && GamePacksReachable(dir);
+    s.updOk = s.baseOk && ver == kFinalVersion && FileExistsIn(dir, L"dat\\index\\dat.ndx");
+    if (s.updOk) s.updVer = kFinalVersion;
+    if (haveCopy) s.baseVer = PackageFolderVersion(root);
+    if (s.baseVer.empty() && ver != kFinalVersion) s.baseVer = ver;   // a copy without the update: its manifest is the base
+    return s;
+}
+
 static bool PatchReadFile(const wchar_t *path, std::vector<BYTE> &out)
 {
     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);

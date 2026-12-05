@@ -2,6 +2,9 @@
 
 ## Próxima versão
 
+### Novidades
+- **Jogo base e atualização:** abaixo das abas, o launcher mostra se achou o jogo base e a atualização final (verde quando achou, vermelho quando falta), com a versão de cada um. O log e o relatório trazem as mesmas duas linhas.
+
 ### Correções
 - Quando o launcher fica numa pasta diferente da pasta do jogo (por exemplo, um zip novo extraído ao lado do antigo), ele agora atualiza os arquivos do port na pasta do jogo antes de abrir.
 - Corrigido o jogo fechando nos primeiros minutos em placas de vídeo AMD.
