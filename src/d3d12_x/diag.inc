@@ -31,6 +31,9 @@ static std::unordered_map<UINT64, std::vector<TexDecl>> g_decl; static SRWLOCK g
 static const UINT kMaxRec = 32768;      // scans per session (results: 32 bytes each)
 static const LONG kMaxPerFrame = 2000;  // scans in one measured frame
 static const LONG kWarmup = 60, kEvery = 90, kLag = 10;   // frames
+// When a later 3D scene starts (menu -> race), its first frames are measured densely: on AMD the lighting saturates
+// in one frame at race start and the temporal passes keep it, so the frame where it starts is the one that matters.
+static const LONG kDenseFrames = 40, kDenseEvery = 2;
 
 struct Rec { char kind; UINT64 hash, vs; ID3D12Resource* res; UINT w, h, d; DXGI_FORMAT fmt; UINT param, slot; };
 static Rec g_rec[kMaxRec];
@@ -39,9 +42,9 @@ static volatile LONG g_recN = 0;
 static volatile LONG g_arm = -1;        // frame (g_rtLogFrame) being measured, -1 = none
 static LONG g_armStart = 0;
 static volatile LONG g_lastTaa = -100;  // last frame with the game's TAA dispatch (= the 3D scene is drawn)
-static LONG g_sceneStart = -1, g_nextAt = -1;
+static LONG g_sceneStart = -1, g_nextAt = -1, g_denseUntil = -1;
 static int g_measured = 0, g_verbose = 0;
-static bool g_firstBadShown = false;
+static bool g_firstBadShown = false, g_firstHotShown = false;
 struct Pending { LONG frame, first, end; int index; };
 static Pending g_pend[8]; static int g_pendN = 0;
 static std::unordered_set<UINT64> g_seen; static SRWLOCK g_seenLock = SRWLOCK_INIT;
@@ -334,7 +337,7 @@ static void ReportSmall(int index) {
 
 static void Report(const Pending& p) {
   const LONG end = p.end < (LONG)kMaxRec ? p.end : (LONG)kMaxRec;
-  int bad = 0, firstBad = -1, ran = 0;
+  int bad = 0, firstBad = -1, ran = 0, firstHot = -1;
   float sceneMax = 0; double sceneO1 = 0, sceneO16 = 0; bool scene = false;
   for (LONG i = p.first; i < end; ++i) {
     UINT r[8]; for (int k = 0; k < 8; ++k) r[k] = g.mem[(size_t)i * 8 + k];
@@ -342,6 +345,8 @@ static void Report(const Pending& p) {
     ++ran;
     float mx; memcpy(&mx, &r[2], 4);
     if (r[0] || r[1]) { ++bad; if (firstBad < 0) firstBad = (int)i; }
+    // most of a colour (R11G11B10F) output above 16; the RGBA16F outputs hold depth chains where 65504 is normal
+    if (firstHot < 0 && r[4] * 10u > r[5] * 3u && g_rec[i].fmt == DXGI_FORMAT_R11G11B10_FLOAT) firstHot = (int)i;
     if (g_rec[i].kind == 'D' && g_rec[i].hash == ups::kTaaCsHash) {
       scene = true; if (mx > sceneMax) sceneMax = mx;
       const double o1 = 100.0 * r[3] / r[5], o16 = 100.0 * r[4] / r[5];
@@ -350,7 +355,7 @@ static void Report(const Pending& p) {
     }
   }
   // every scan of the first measured frames and of frames where something looks wrong; otherwise only the bad ones
-  const bool alarm = bad > 0 || sceneO16 > 30.0;
+  const bool alarm = bad > 0 || sceneO16 > 30.0 || (firstHot >= 0 && !g_firstHotShown);
   const bool verbose = p.index <= 3 || (alarm && g_verbose < 6);
   if (verbose && p.index > 3) ++g_verbose;
   char b[400];
@@ -364,6 +369,13 @@ static void Report(const Pending& p) {
     const Rec& q = g_rec[firstBad];
     sprintf_s(b, "[diag] PRIMEIRO PROBLEMA: %s %016llx (%ux%u %s), quadro %ld\r\n", q.kind == 'D' ? "compute" : "pixel shader", (unsigned long long)q.hash,
               q.w, q.h, FmtName(q.fmt), (long)p.frame);
+    log_line("%s", b);
+  }
+  if (!g_firstHotShown && firstHot >= 0) {
+    g_firstHotShown = true;
+    const Rec& q = g_rec[firstHot];
+    sprintf_s(b, "[diag] PRIMEIRO ESTOURO (>16 na maior parte): %s %016llx (%ux%u %s), passo #%ld do quadro %ld\r\n", q.kind == 'D' ? "compute" : "pixel shader",
+              (unsigned long long)q.hash, q.w, q.h, FmtName(q.fmt), (long)(firstHot - p.first), (long)p.frame);
     log_line("%s", b);
   }
   for (LONG i = p.first; i < end; ++i) {
@@ -469,7 +481,11 @@ static void Diag_OnPresent(LONG frame) {
     else ++i;
   }
   if (g_lastTaa < frame - 3) { g_sceneStart = -1; return; }   // no 3D scene (loading)
-  if (g_sceneStart < 0) { g_sceneStart = frame; g_nextAt = frame + kWarmup; }
+  if (g_sceneStart < 0) {
+    g_sceneStart = frame;
+    if (g_measured == 0) g_nextAt = frame + kWarmup;
+    else { g_nextAt = frame + 1; g_denseUntil = frame + kDenseFrames; }
+  }
   if (frame < g_nextAt || g_arm >= 0) return;
   if (g_recN >= (LONG)kMaxRec - kMaxPerFrame) {
     static bool s_full = false;
@@ -477,7 +493,7 @@ static void Diag_OnPresent(LONG frame) {
     return;
   }
   AcquireSRWLockExclusive(&g_seenLock); g_seen.clear(); ReleaseSRWLockExclusive(&g_seenLock);
-  g_armStart = g_recN; ++g_measured; g_nextAt = frame + kEvery;
+  g_armStart = g_recN; ++g_measured; g_nextAt = frame + (frame < g_denseUntil ? kDenseEvery : kEvery);
   InterlockedExchange(&g_arm, frame);
 }
 
