@@ -305,6 +305,31 @@ static void PrepTranslateShaders(ShaderPrepState *st)
 // ---- pipeline library ----
 typedef HRESULT(WINAPI *PFN_PrepCreateDevice)(IUnknown *, D3D_FEATURE_LEVEL, REFIID, void **);
 
+// The adapter the game runs on: same rule as PickGameAdapter in d3d12_x (first high-performance hardware
+// adapter that can create a D3D12 device). nullptr = let D3D12 take the default one.
+static IDXGIAdapter1 *PrepPickGameAdapter(PFN_PrepCreateDevice createDevice)
+{
+    typedef HRESULT(WINAPI *PFN_F1)(REFIID, void **);
+    HMODULE dxgi = LoadLibraryW(L"dxgi.dll");
+    PFN_F1 create = dxgi ? (PFN_F1)GetProcAddress(dxgi, "CreateDXGIFactory1") : nullptr;
+    IDXGIFactory6 *f6 = nullptr;
+    if (!create || FAILED(create(__uuidof(IDXGIFactory6), (void **)&f6)) || !f6) return nullptr;
+    IDXGIAdapter1 *pick = nullptr, *a = nullptr;
+    for (UINT i = 0; !pick && SUCCEEDED(f6->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+                                                                        __uuidof(IDXGIAdapter1), (void **)&a)); ++i)
+    {
+        DXGI_ADAPTER_DESC1 d = {};
+        if (SUCCEEDED(a->GetDesc1(&d)) && !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) &&
+            SUCCEEDED(createDevice(a, D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), nullptr)))
+            pick = a;
+        else
+            a->Release();
+        a = nullptr;
+    }
+    f6->Release();
+    return pick;
+}
+
 struct PrepRecord { uint64_t key; std::vector<uint8_t> payload; };
 
 static void PrepBuildPipelines(ShaderPrepState *st)
@@ -332,29 +357,58 @@ static void PrepBuildPipelines(ShaderPrepState *st)
 
     HMODULE hd = LoadLibraryW(L"d3d12.dll");
     PFN_PrepCreateDevice createDevice = hd ? (PFN_PrepCreateDevice)GetProcAddress(hd, "D3D12CreateDevice") : nullptr;
-    ID3D12Device1 *dev = nullptr;
-    if (!createDevice || FAILED(createDevice(nullptr, D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device1), (void **)&dev)) || !dev)
+    // Same GPU as the game (d3d12_x PickGameAdapter): the high-performance hardware adapter. The default
+    // adapter can be the integrated GPU (Ryzen 7000/9000, laptops), whose pipelines the game cannot use.
+    IDXGIAdapter1 *adapter = createDevice ? PrepPickGameAdapter(createDevice) : nullptr;
+    char sig[64] = "";
+    psocache::AdapterSignature(adapter, sig, sizeof(sig));
+    if (adapter)
     {
+        DXGI_ADAPTER_DESC1 ad = {};
+        if (SUCCEEDED(adapter->GetDesc1(&ad))) LogPrintf(L"[Shaders] GPU dos pipelines: %ls (%hs)\r\n", ad.Description, sig);
+    }
+    ID3D12Device1 *dev = nullptr;
+    if (!createDevice || FAILED(createDevice(adapter, D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device1), (void **)&dev)) || !dev)
+    {
+        if (adapter) adapter->Release();
         LogPrintf(L"[Shaders] não foi possível abrir o Direct3D 12 para preparar o cache de pipelines\r\n");
         return;
+    }
+    if (adapter) adapter->Release();
+
+    long long stateCovered = -1;
+    std::string stateSig;
+    {
+        std::vector<uint8_t> s;
+        if (ReadWholeFile(statePath, s)) psocache::ParseState(s, stateCovered, stateSig);
     }
 
     std::vector<uint8_t> libData;
     ID3D12PipelineLibrary *lib = nullptr;
     bool libValid = false;
+    HRESULT libHr = E_FAIL;
     if (ReadWholeFile(libPath, libData) && !libData.empty() &&
-        SUCCEEDED(dev->CreatePipelineLibrary(libData.data(), libData.size(), __uuidof(ID3D12PipelineLibrary), (void **)&lib)))
+        SUCCEEDED(libHr = dev->CreatePipelineLibrary(libData.data(), libData.size(), __uuidof(ID3D12PipelineLibrary), (void **)&lib)))
         libValid = true;
     else
     {
-        if (!libData.empty()) LogPrintf(L"[Shaders] cache de pipelines é de outro driver/GPU: reconstruindo\r\n");
+        if (!libData.empty() && sig[0] && stateSig == sig)
+        {   // Same GPU and driver the game saved this library with: it is valid in the game even if the driver
+            // refuses it here (AMD). Rebuilding it in this process would replace it with pipelines the game
+            // then has to recompile at boot, so keep it; the game adds whatever is missing itself.
+            LogPrintf(L"[Shaders] cache de pipelines do jogo mantido (mesma GPU e driver; aberto só pelo jogo, hr=0x%08lX)\r\n", (unsigned long)libHr);
+            dev->Release();
+            return;
+        }
+        if (!libData.empty())
+            LogPrintf(L"[Shaders] cache de pipelines é de outro driver/GPU (hr=0x%08lX, era %hs): reconstruindo\r\n", (unsigned long)libHr,
+                      stateSig.empty() ? "?" : stateSig.c_str());
         libData.clear();
         if (FAILED(dev->CreatePipelineLibrary(nullptr, 0, __uuidof(ID3D12PipelineLibrary), (void **)&lib))) { dev->Release(); return; }
     }
     if (libValid)
     {
-        std::vector<uint8_t> s;
-        if (ReadWholeFile(statePath, s) && _atoi64(std::string(s.begin(), s.end()).c_str()) == manifestBytes)
+        if (stateCovered == manifestBytes)
         {   // library already covers every recorded pipeline
             st->psoCached = (int)recs.size();
             lib->Release(); dev->Release();
@@ -448,15 +502,15 @@ static void PrepBuildPipelines(ShaderPrepState *st)
         std::vector<uint8_t> out(sz);
         if (sz && SUCCEEDED(lib->Serialize(out.data(), sz)) && WriteWholeFile(libPath, out.data(), sz) && !st->cancel)
         {
-            char s[32];
-            int k = sprintf_s(s, "%lld\n", manifestBytes);
+            char s[128];
+            int k = sprintf_s(s, "%lld\n%s\n", manifestBytes, sig);
             WriteWholeFile(statePath, s, (size_t)k);
         }
     }
     else if (!st->cancel)
     {   // nothing new and nothing missing except stale records: mark as covered
-        char s[32];
-        int k = sprintf_s(s, "%lld\n", manifestBytes);
+        char s[128];
+        int k = sprintf_s(s, "%lld\n%s\n", manifestBytes, sig);
         WriteWholeFile(statePath, s, (size_t)k);
     }
     for (auto &kv : rootSigs) if (kv.second) kv.second->Release();

@@ -4,13 +4,16 @@
 // Files, all in <game>\shaders\pso_cache\:
 //   manifest.bin  "ORPSOMF1" + records { u32 'PSCR', u64 key, u32 size, payload[size] }
 //   library.bin   ID3D12PipelineLibrary::Serialize() output (driver specific)
-//   state.txt     "<manifest bytes covered by library.bin>"
+//   state.txt     "<manifest bytes covered by library.bin>\n<GPU + driver signature>\n" (ParseState)
 // The payload describes one PSO exactly (every desc field is written explicitly, so struct
 // padding never reaches the key). Shaders are referenced by the FNV-1a64 of the original Xbox
 // bytecode + the translated file variant + the FNV-1a64 of the translated bytecode itself.
 #pragma once
 #include <d3d12.h>
+#include <dxgi1_6.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <string>
 #include <vector>
@@ -177,6 +180,34 @@ inline void KeyName(uint64_t key, wchar_t out[17]) {
 inline void ShaderFile(const ShaderRef &r, wchar_t *out, size_t cch) {
   _snwprintf_s(out, cch, _TRUNCATE, L"shaders\\translated\\%016llx%ls", (unsigned long long)r.orig,
                r.variant == SH_DXIL ? L".dxil.cso" : L".cso");
+}
+
+// GPU + driver a library.bin was serialized for: "VVVV:DDDD:a.b.c.d" (vendor, device, user-mode driver
+// version). Written as the 2nd line of state.txt by whoever serialized the library (game or launcher).
+// The launcher rebuilds the library only when this changes: a driver may refuse, in the launcher's process,
+// a library that is valid in the game (AMD), and a library rebuilt there made the game recompile every
+// pipeline at boot (RX 6800 XT report 2026-12-06: 2000 loads took 146 s).
+inline void AdapterSignature(IDXGIAdapter1 *a, char *out, size_t n) {
+  if (!n) return;
+  out[0] = 0;
+  DXGI_ADAPTER_DESC1 d = {};
+  if (!a || FAILED(a->GetDesc1(&d))) return;
+  LARGE_INTEGER umd = {};
+  a->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd);
+  _snprintf_s(out, n, _TRUNCATE, "%04X:%04X:%u.%u.%u.%u", (unsigned)d.VendorId, (unsigned)d.DeviceId,
+              (unsigned)HIWORD(umd.HighPart), (unsigned)LOWORD(umd.HighPart), (unsigned)HIWORD(umd.LowPart),
+              (unsigned)LOWORD(umd.LowPart));
+}
+
+// state.txt: "<manifest bytes covered by library.bin>\n<AdapterSignature>\n" (older files have line 1 only).
+inline void ParseState(const std::vector<uint8_t> &s, long long &covered, std::string &sig) {
+  std::string t(s.begin(), s.end());
+  covered = _atoi64(t.c_str());
+  sig.clear();
+  size_t nl = t.find('\n');
+  if (nl == std::string::npos) return;
+  size_t e = t.find_first_of("\r\n", nl + 1);
+  sig = t.substr(nl + 1, e == std::string::npos ? std::string::npos : e - nl - 1);
 }
 
 }  // namespace psocache
