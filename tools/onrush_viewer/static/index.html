@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OnRush Viewer</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<header>
+  <div class="brand">OnRush <span>Visualizador de modelos</span></div>
+  <nav id="tabs">
+    <button data-tab="vehicles" class="on">Veículos</button>
+    <button data-tab="files">Arquivos</button>
+  </nav>
+  <div id="status" class="muted">Carregando índice…</div>
+</header>
+<main>
+  <aside id="left">
+    <section id="tab-vehicles" class="tab on">
+      <input id="vfilter" type="search" placeholder="Filtrar presets (ex.: car_01 05)">
+      <div id="vtypes" class="chips">
+        <button data-t="" class="on">Todos</button><button data-t="car">Carro</button><button data-t="bike">Moto</button>
+        <button data-t="buggy">Buggy</button><button data-t="truck">Caminhão</button>
+      </div>
+      <ul id="vlist" class="list"></ul>
+    </section>
+    <section id="tab-files" class="tab">
+      <input id="fsearch" type="search" placeholder="Buscar arquivo (ex.: car_01 wheel .gso)">
+      <ul id="ftree" class="list tree"></ul>
+    </section>
+  </aside>
+  <section id="center">
+    <div id="toolbar">
+      <label>Detalhe <select id="lod"><option value="0">LOD 0</option><option value="1">LOD 1</option><option value="2">LOD 2</option><option value="3">LOD 3</option></select></label>
+      <label><input type="checkbox" id="wire"> Wireframe</label>
+      <label><input type="checkbox" id="spin"> Girar</label>
+      <label><input type="checkbox" id="showLivery" checked> Livery</label>
+      <button id="resetCam">Centralizar</button>
+      <button id="shot">Captura PNG</button>
+      <button id="exportObj">Exportar OBJ</button>
+    </div>
+    <div id="view"></div>
+    <div id="overlay" hidden><button id="closeOverlay" title="Fechar">✕</button><div id="overlayBody"></div></div>
+    <div id="hud" class="muted"></div>
+  </section>
+  <aside id="right" hidden>
+    <h2 id="rtitle"></h2>
+    <div id="rsub" class="muted"></div>
+    <div class="actions">
+      <button id="save" class="primary">Salvar como mod</button>
+      <button id="reset">Restaurar original</button>
+    </div>
+    <div id="saveinfo" class="muted small"></div>
+    <h3>Peças</h3>
+    <div id="parts"></div>
+    <h3>Pintura</h3>
+    <div id="paintsPanel"></div>
+  </aside>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>
