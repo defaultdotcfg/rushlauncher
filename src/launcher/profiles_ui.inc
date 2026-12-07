@@ -5,6 +5,7 @@
 // Select / create / rename / delete (to the Recycle Bin), plus per-profile switches applied while that profile plays:
 //   "Desbloquear cosméticos" -> -giveentitlements -unlockcosmetics (bridge forces the item checks; save untouched)
 //   "Desbloquear tudo"       -> -giveentitlements -unlockall (game's own switch: items, events, videos; save untouched)
+//   (the console liveries are always on, no switch; the offline economy turns the two unlocks off and blocks them)
 //   "Pinturas exclusivas de console" -> -consoleliveries (bridge console_liveries.inc: the PS4 Blue and Xbox Green
 //       liveries are owned; the owned bits reach the save, and with the switch off the garage hides them again)
 //   "Economia offline" -> ONRUSH_GS_LOCAL=1 (bridge gs_local.inc: the GameSparks economy answered on this PC: Scrap,
@@ -46,9 +47,9 @@ static const wchar_t *kProfStr[R_COUNT][3] = {
     { L"Pinturas exclusivas de console (PS4 e Xbox)", L"Console exclusive liveries (PS4 and Xbox)",
       L"Pinturas exclusivas de consola (PS4 y Xbox)" },
     { L"Economia offline (experimental)", L"Offline economy (experimental)", L"Economía offline (experimental)" },
-    { L"Vale só para o perfil selecionado na lista. Desligue os desbloqueios para voltar ao progresso de antes; itens ganhos na economia continuam no perfil.",
-      L"Applies only to the profile selected in the list. Turn the unlocks off to go back to the progress you had; items won in the economy stay in the profile.",
-      L"Solo para el perfil seleccionado en la lista. Desactiva los desbloqueos para volver al progreso que tenías; los objetos ganados en la economía siguen en el perfil." },
+    { L"Vale só para o perfil selecionado. Ligar a economia offline desliga os desbloqueios (ela os substitui). Isso não afeta saves de versões anteriores; itens ganhos na economia ficam no perfil. Pinturas de console (Xbox e PlayStation) sempre liberadas.",
+      L"Applies only to the selected profile. Turning the offline economy on turns the unlocks off (it replaces them). This does not affect saves from earlier versions; items won in the economy stay in the profile. Console liveries (Xbox and PlayStation) are always unlocked.",
+      L"Solo para el perfil seleccionado. Activar la economía offline desactiva los desbloqueos (los reemplaza). No afecta a partidas de versiones anteriores; los objetos ganados en la economía siguen en el perfil. Pinturas de consola (Xbox y PlayStation) siempre desbloqueadas." },
     { L"(em uso)", L"(in use)", L"(en uso)" },
     { L"Já existe um perfil com esse nome.", L"A profile with that name already exists.", L"Ya existe un perfil con ese nombre." },
     { L"Digite um nome para o perfil.", L"Type a name for the profile.", L"Escribe un nombre para el perfil." },
@@ -199,6 +200,7 @@ static void ProfRefresh(const std::wstring &keep)
     if (sel >= 0) SetWindowTextW(g_hProfName, g_profNames[sel].c_str());
     InvalidateRect(g_hProfUnlock, nullptr, TRUE);
     InvalidateRect(g_hProfUnlockAll, nullptr, TRUE);
+    InvalidateRect(g_hProfEconomy, nullptr, TRUE);
 }
 
 static void ProfUse(const std::wstring &name)
@@ -303,6 +305,8 @@ static void ProfCommand(HWND hwnd, int id)
     case ID_PROF_ECONOMY:
     {
         if (row < 0) { MessageBoxW(hwnd, RT(R_PICK), L"ONRUSH", MB_ICONINFORMATION); return; }
+        // the offline economy replaces the unlocks: they cannot be turned on while it is on
+        if ((id == ID_PROF_UNLOCK || id == ID_PROF_UNLOCKALL) && ProfOfflineEconomy(g_profNames[row])) return;
         const wchar_t *sec = id == ID_PROF_UNLOCK ? L"CosmeticsUnlocked" : id == ID_PROF_UNLOCKALL ? L"AllUnlocked" :
                              id == ID_PROF_LIVERIES ? L"ConsoleLiveries" : L"OfflineEconomy";
         ProfSetFlag(sec, g_profNames[row], !ProfFlag(sec, g_profNames[row]));
@@ -310,6 +314,11 @@ static void ProfCommand(HWND hwnd, int id)
                   id == ID_PROF_UNLOCK ? L"desbloquear cosméticos" : id == ID_PROF_UNLOCKALL ? L"desbloquear tudo" :
                   id == ID_PROF_LIVERIES ? L"pinturas de console" : L"economia offline",
                   ProfFlag(sec, g_profNames[row]) ? L"ligado" : L"desligado", g_profNames[row].c_str());
+        if (id == ID_PROF_ECONOMY && ProfOfflineEconomy(g_profNames[row]))   // turned on: the unlocks go off
+        {
+            ProfSetFlag(L"CosmeticsUnlocked", g_profNames[row], false);
+            ProfSetFlag(L"AllUnlocked", g_profNames[row], false);
+        }
         ProfRefresh(g_profNames[row]);
         return;
     }
@@ -368,7 +377,7 @@ static void ProfCreateControls(HWND hwnd)
     g_hProfUnlock = CreateWindowW(L"BUTTON", L"", od, X, 420, W, 24, hwnd, (HMENU)ID_PROF_UNLOCK, nullptr, nullptr);
     g_hProfUnlockAll = CreateWindowW(L"BUTTON", L"", od, X, 452, W, 24, hwnd, (HMENU)ID_PROF_UNLOCKALL, nullptr, nullptr);
     g_hProfLiveries = CreateWindowW(L"BUTTON", L"", od, X, 484, W, 24, hwnd, (HMENU)ID_PROF_LIVERIES, nullptr, nullptr);
-    g_hProfEconomy = CreateWindowW(L"BUTTON", L"", od, X, 516, W, 24, hwnd, (HMENU)ID_PROF_ECONOMY, nullptr, nullptr);
+    g_hProfEconomy = CreateWindowW(L"BUTTON", L"", od, X, 484, W, 24, hwnd, (HMENU)ID_PROF_ECONOMY, nullptr, nullptr);
     ProfRefresh(L"");
 }
 
@@ -388,7 +397,7 @@ static void ProfApplyLanguage()
 static void ProfUpdateVisibility(HWND hwnd)
 {
     int s = g_tab == 3 ? SW_SHOW : SW_HIDE;
-    HWND c[] = { g_hProfList, g_hProfName, g_hProfSelect, g_hProfNew, g_hProfRename, g_hProfDelete, g_hProfUnlock, g_hProfUnlockAll, g_hProfLiveries, g_hProfEconomy };
+    HWND c[] = { g_hProfList, g_hProfName, g_hProfSelect, g_hProfNew, g_hProfRename, g_hProfDelete, g_hProfUnlock, g_hProfUnlockAll, g_hProfEconomy };   // console liveries are always on: no switch
     for (HWND h : c) if (h) ShowWindow(h, s);
     if (g_tab == 3) ProfRefresh(ProfSelectedRow() >= 0 ? g_profNames[ProfSelectedRow()] : L"");
 }
@@ -406,7 +415,7 @@ static void ProfDrawPanel(HDC hdc)
     RECT box = { X, 326, X + W, 358 };
     FillRound(hdc, box, 8, COLOR_BG_INPUT, COLOR_BORDER);
     SetTextColor(hdc, COLOR_TEXT_MUTED);
-    RECT uh = { X, 550, X + W, 640 };
+    RECT uh = { X, 514, X + W, 640 };
     DrawTextW(hdc, RT(R_UNLOCK_HINT), -1, &uh, DT_LEFT | DT_WORDBREAK);
 }
 

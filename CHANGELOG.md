@@ -13,6 +13,7 @@
 - A aba mostra as salas abertas na sua rede e o endereço para passar aos amigos. Quem chega no meio de uma corrida entra quando ela acabar.
 - **DualSense (PS5) direto por USB:** o jogo lê o controle sem precisar de Steam Input ou DS4Windows. Se o controle já aparece como Xbox (XInput), ele continua sendo usado assim.
 - **Vibração do controle:** DualSense e controles Xbox usam a vibração comum (motores), como antes. A vibração dos gatilhos ficou de fora desta versão (a opção foi escondida na aba **Controles**) e volta refinada numa próxima versão.
+- **Economia offline e desbloqueios (Perfis):** ao ligar a **Economia offline** de um perfil, o launcher desliga sozinho **Desbloquear tudo** e **Desbloquear cosméticos** (a economia substitui os dois). As **pinturas exclusivas de console** (Xbox e PlayStation) ficam sempre liberadas e a opção saiu do launcher. **Isso não afeta os saves de versões anteriores:** o launcher não altera os saves que você já tinha, e o progresso offline fica em arquivo próprio (`gslocal_state.txt`) na pasta de cada perfil. Quem quiser manter o save antigo intocado pode usar um perfil novo para a economia offline.
 - **Ícones dos botões automáticos durante o jogo:** com a opção Automático, os ícones trocam entre Xbox e PlayStation conforme o controle em uso (inclusive ao trocar de controle com o jogo aberto). A opção fixa continua disponível.
 - Nova opção **Leitura do controle** na aba Controles (Automático, só XInput ou só HID direto).
 

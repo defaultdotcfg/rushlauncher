@@ -726,10 +726,12 @@ static DWORD WINAPI GameSupervisorThread(LPVOID lpParam)
     //      liveries are owned).
     //  "Economia offline": ONRUSH_GS_LOCAL=1 (bridge gs_local.inc answers the GameSparks economy on this PC).
     wchar_t cmdLine[MAX_PATH + 128];
-    bool unlockAll = ProfAllUnlocked(cfg->playerName);
-    bool unlockCosmetics = !unlockAll && ProfUnlocked(cfg->playerName);
-    bool liveries = ProfConsoleLiveries(cfg->playerName);
+    // The offline economy replaces the unlocks: with it on, "Desbloquear tudo" and "Desbloquear cosméticos" are ignored.
+    // The console exclusive liveries (Xbox, PlayStation) are always on.
     bool economy = ProfOfflineEconomy(cfg->playerName);
+    bool unlockAll = !economy && ProfAllUnlocked(cfg->playerName);
+    bool unlockCosmetics = !economy && !unlockAll && ProfUnlocked(cfg->playerName);
+    bool liveries = true;
     SetEnvironmentVariableW(L"ONRUSH_GS_LOCAL", economy ? L"1" : nullptr);
     // Online tab: the bridge's LAN mode (src/d3d12_x/lan.inc)
     std::wstring room = cfg->onlineMode == 2 ? OnResolve(cfg->onlineAddr) : std::wstring();
