@@ -249,9 +249,16 @@ class Tr:
         elif bk == 'u': e = {'f': f"asfloat({base})", 'u': base, 'i': f"asint({base})"}[kind]
         elif bk == 'b': e = {'f': f"asfloat({base} ? 0xffffffffu : 0u)", 'u': f"({base} ? 0xffffffffu : 0u)", 'i': f"({base} ? -1 : 0)"}[kind]
         else: e = base
-        if ab: e = f"abs({e})"
-        if neg:
-            e = f"(-{e})" if kind == 'f' else (f"(0u-{e})" if kind == 'u' else f"(-{e})")
+        # VOP3 abs/neg act on the sign bit of the operand, also on bitwise ops (v_and_b32 v5, v6, -v5 =
+        # "mask & -float"). An integer negation there turned the rush aura's drag into a denormal.
+        if kind == 'f':
+            if ab: e = f"abs({e})"
+            if neg: e = f"(-{e})"
+        elif ab or neg:
+            e = f"asuint({e})" if kind == 'i' else e
+            if ab: e = f"({e} & 0x7fffffffu)"
+            if neg: e = f"({e} ^ 0x80000000u)"
+            if kind == 'i': e = f"asint({e})"
         return e
     def setv(self, d, expr):
         e = expr.strip()
@@ -916,7 +923,9 @@ class Tr:
                 for q in range(4): self.setv(vd0 + q, f"{tmp}.{'xyzw'[q]}")
                 return
             if op.startswith('image_load'):
-                call = (f"{tn}[{ti}].Load(int4((int)v{va}, (int)v{va+1}, (int)v{va+2}, 0))" if tdim in (5,) else f"{tn}[{ti}].Load(int4((int)v{va}, (int)v{va+1}, 0, 0))" if tdim == 8 and False else f"{tn}[{ti}].Load(int3((int)v{va}, (int)v{va+1}, 0))")
+                # image_load_mip: the mip level follows the coordinates in the address registers (image_load reads mip 0)
+                mip = f"(int)v{va + nco}" if op == 'image_load_mip' and not _ENV.get('NO_LOAD_MIP') else '0'
+                call = (f"{tn}[{ti}].Load(int4((int)v{va}, (int)v{va+1}, (int)v{va+2}, {mip}))" if tdim in (5,) else f"{tn}[{ti}].Load(int3((int)v{va}, (int)v{va+1}, {mip}))")
             elif c and use_cmp:
                 # the comparison function comes from the (translated) game sampler
                 call = f"float4({tn}[{ti}].SampleCmpLevelZero({sn}[{sidx}], {CO(va + 1)}, asfloat(v{va})), 0, 0, 0)"

@@ -9,6 +9,9 @@
 // ============================================================================
 
 #define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <iphlpapi.h>
 #include <windows.h>
 #include <commctrl.h>
 #include <shlobj.h>
@@ -33,6 +36,8 @@
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "uxtheme.lib")
+#pragma comment(lib, "ws2_32.lib")
+#pragma comment(lib, "iphlpapi.lib")
 
 // Window IDs
 #define ID_RES_COMBO        1001
@@ -110,6 +115,8 @@ struct LauncherConfig
     int gfxPreset;          // in-game "Graphics quality": 0 Xbox One, 1..5 PC very low .. ultra, 6 Xbox One X, 7 PS4, 8 PS4 Pro
     int fpsLimit;           // in-game "Frame rate limit" (fps, 0 = unlimited)
     int upscaler;           // in-game "Upscaler": 0 TAA, 1 AMD FSR (3.1 / 4), 2 NVIDIA DLSS
+    int upscalerMode;       // in-game "Upscaler mode": 0 custom, 1 ultra performance .. 4 quality, 5 native (bridge kUpsModeIni)
+    int fsrSharpness;       // in-game "FSR sharpness": percent, steps of 10
     int gfxDetail[8];       // in-game detail rows (bridge gfx_options.inc kDetail order): level index, moved by the preset
     wchar_t gamePath[MAX_PATH];
     wchar_t savePath[MAX_PATH];
@@ -126,9 +133,12 @@ struct LauncherConfig
     wchar_t photoFormat[8]; // photo mode export (F12): png or jpg
     int musicEnabled;       // play the player's own playlist in game instead of the game music
     int musicShuffle;
+    int overlayCards;   // [Overlay] Enabled: achievement / now-playing cards on screen
     wchar_t musicPlaylist[64]; // playlist name (file <launcher dir>\playlists\<name>.m3u8)
     int minimizeOnPlay;     // minimize the launcher when the game starts (restored when it closes)
     wchar_t theme[8];       // launcher colours: dark or light
+    int onlineMode;         // Online tab: 0 off, 1 create a room, 2 join the room at onlineAddr
+    wchar_t onlineAddr[96]; // ip or name, optional :port
 };
 
 static LauncherConfig g_config;
@@ -212,6 +222,8 @@ static void SetDefaultConfig(LauncherConfig *cfg)
     cfg->gfxPreset = 0;
     cfg->fpsLimit = 60;
     cfg->upscaler = 0;
+    cfg->upscalerMode = 0;
+    cfg->fsrSharpness = 30;
     GfxDetailsFromPreset(cfg);
     cfg->gamePath[0] = L'\0';
     wcscpy_s(cfg->savePath, MAX_PATH, L".\\save");
@@ -228,13 +240,17 @@ static void SetDefaultConfig(LauncherConfig *cfg)
     wcscpy_s(cfg->photoFormat, 8, L"png");
     cfg->musicEnabled = 0;
     cfg->musicShuffle = 0;
+    cfg->overlayCards = 1;
     cfg->musicPlaylist[0] = L'\0';
     cfg->minimizeOnPlay = 1;
+    cfg->onlineMode = 0;
+    cfg->onlineAddr[0] = L'\0';
     wcscpy_s(cfg->theme, 8, L"dark");
 }
 
 // onrush.ini [Graphics] Upscaler values, by LauncherConfig::upscaler
 static const wchar_t *const kUpscalerIni[] = { L"TAA", L"FSR", L"DLSS" };
+static const wchar_t *const kUpsModeIni[] = { L"Custom", L"UltraPerformance", L"Performance", L"Balanced", L"Quality", L"Native" };
 
 // Upscaler and detail rows: also written by the game's GRAPHICS page, so read again when the game closes.
 // [Graphics] DetailLevels=1 marks the current format (level indexes); older inis had 0 = AUTO and the
@@ -245,6 +261,12 @@ static void LoadGfxDetails(const wchar_t *iniPath, LauncherConfig *cfg)
     GetPrivateProfileStringW(L"Graphics", L"Upscaler", kUpscalerIni[cfg->upscaler >= 0 && cfg->upscaler < 3 ? cfg->upscaler : 0], u, 16, iniPath);
     // "FSR2" from older versions = FSR
     cfg->upscaler = (_wcsicmp(u, L"FSR") == 0 || _wcsicmp(u, L"FSR2") == 0) ? 1 : _wcsicmp(u, L"DLSS") == 0 ? 2 : 0;
+    wchar_t m[24] = {};
+    GetPrivateProfileStringW(L"Graphics", L"UpscalerMode", kUpsModeIni[0], m, 24, iniPath);
+    cfg->upscalerMode = 0;
+    for (int i = 0; i < (int)_countof(kUpsModeIni); ++i) if (_wcsicmp(m, kUpsModeIni[i]) == 0) cfg->upscalerMode = i;
+    int sharp = (int)GetPrivateProfileIntW(L"Graphics", L"FsrSharpness", 30, iniPath);
+    cfg->fsrSharpness = sharp < 0 || sharp > 100 ? 30 : (sharp + 5) / 10 * 10;
     bool levels = GetPrivateProfileIntW(L"Graphics", L"DetailLevels", 0, iniPath) >= 1;
     for (int d = 0; d < 8; ++d)
     {
@@ -288,7 +310,11 @@ static void LoadConfigFile(const wchar_t *iniPath, LauncherConfig *cfg)
     if (_wcsicmp(cfg->photoFormat, L"jpg") != 0) wcscpy_s(cfg->photoFormat, 8, L"png");
     cfg->musicEnabled = GetPrivateProfileIntW(L"Music", L"Enabled", cfg->musicEnabled, iniPath);
     cfg->musicShuffle = GetPrivateProfileIntW(L"Music", L"Shuffle", cfg->musicShuffle, iniPath);
+    cfg->overlayCards = GetPrivateProfileIntW(L"Overlay", L"Enabled", cfg->overlayCards, iniPath);
     GetPrivateProfileStringW(L"Music", L"Playlist", cfg->musicPlaylist, cfg->musicPlaylist, 64, iniPath);
+    cfg->onlineMode = GetPrivateProfileIntW(L"Online", L"Mode", cfg->onlineMode, iniPath);
+    if (cfg->onlineMode < 0 || cfg->onlineMode > 2) cfg->onlineMode = 0;
+    GetPrivateProfileStringW(L"Online", L"Address", cfg->onlineAddr, cfg->onlineAddr, _countof(cfg->onlineAddr), iniPath);
     cfg->minimizeOnPlay = GetPrivateProfileIntW(L"Launcher", L"MinimizeOnPlay", cfg->minimizeOnPlay, iniPath);
     // ini written before "Minimizar o launcher ao jogar" became on by default (v0.2.0): turn it on once
     if (GetPrivateProfileIntW(L"Launcher", L"ConfigVersion", 0, iniPath) < 2) cfg->minimizeOnPlay = 1;
@@ -314,6 +340,9 @@ static void SaveConfigFile(const wchar_t *iniPath, const LauncherConfig *cfg)
     swprintf_s(buf, 64, L"%d", cfg->fpsLimit);
     WritePrivateProfileStringW(L"Graphics", L"FpsLimit", buf, iniPath);
     WritePrivateProfileStringW(L"Graphics", L"Upscaler", kUpscalerIni[cfg->upscaler >= 0 && cfg->upscaler < 3 ? cfg->upscaler : 0], iniPath);
+    WritePrivateProfileStringW(L"Graphics", L"UpscalerMode", kUpsModeIni[cfg->upscalerMode >= 0 && cfg->upscalerMode < (int)_countof(kUpsModeIni) ? cfg->upscalerMode : 0], iniPath);
+    swprintf_s(buf, 64, L"%d", cfg->fsrSharpness);
+    WritePrivateProfileStringW(L"Graphics", L"FsrSharpness", buf, iniPath);
     for (int d = 0; d < 8; ++d)
     {
         swprintf_s(buf, 64, L"%d", cfg->gfxDetail[d]);
@@ -348,8 +377,13 @@ static void SaveConfigFile(const wchar_t *iniPath, const LauncherConfig *cfg)
     WritePrivateProfileStringW(L"Music", L"Enabled", buf, iniPath);
     swprintf_s(buf, 64, L"%d", cfg->musicShuffle);
     WritePrivateProfileStringW(L"Music", L"Shuffle", buf, iniPath);
+    swprintf_s(buf, 64, L"%d", cfg->overlayCards);
+    WritePrivateProfileStringW(L"Overlay", L"Enabled", buf, iniPath);
     WritePrivateProfileStringW(L"Music", L"Volume", nullptr, iniPath);   // gone: the playlist follows the game music volume
     WritePrivateProfileStringW(L"Music", L"Playlist", cfg->musicPlaylist, iniPath);
+    swprintf_s(buf, 64, L"%d", cfg->onlineMode);
+    WritePrivateProfileStringW(L"Online", L"Mode", buf, iniPath);
+    WritePrivateProfileStringW(L"Online", L"Address", cfg->onlineAddr, iniPath);
     swprintf_s(buf, 64, L"%d", cfg->minimizeOnPlay);
     WritePrivateProfileStringW(L"Launcher", L"MinimizeOnPlay", buf, iniPath);
     WritePrivateProfileStringW(L"Launcher", L"Theme", cfg->theme, iniPath);
@@ -531,6 +565,8 @@ struct ModuleRecord
 static bool ProfUnlocked(const std::wstring &name);  // profiles_ui.inc
 static bool ProfAllUnlocked(const std::wstring &name);
 static bool ProfConsoleLiveries(const std::wstring &name);
+static bool ProfOfflineEconomy(const std::wstring &name);
+static std::wstring OnResolve(const wchar_t *text);   // online_ui.inc
 static void KbSetGameEnv();                          // controls_ui.inc
 // The game's Options > CHANGE USER (bridge profile_switch.inc) writes the chosen profile to onrush.ini
 // [Player] SwitchTo and ends with this exit code; the launcher then starts it again with that profile.
@@ -560,6 +596,8 @@ static void RemoveConsoleD3DCompiler(const wchar_t *gameDir)
     if (DeleteFileW(here)) LogPrintf(L"[LAUNCHER] Removida a cópia antiga do D3DCompiler_47.dll do console da pasta do jogo\r\n");
     else LogPrintf(L"[LAUNCHER] Não foi possível remover D3DCompiler_47.dll do console (erro %lu)\r\n", GetLastError());
 }
+
+#include "mods_build.inc"
 
 static DWORD WINAPI GameSupervisorThread(LPVOID lpParam)
 {
@@ -666,6 +704,7 @@ static DWORD WINAPI GameSupervisorThread(LPVOID lpParam)
     }
 
     RemoveConsoleD3DCompiler(gameDir);
+    PrepareModsPack(gameDir);  // <game>\mods -> <game>\mods_build (src/launcher/mods_build.inc)
 
     STARTUPINFOW si = { sizeof(si) };
     PROCESS_INFORMATION pi = {};
@@ -685,15 +724,24 @@ static DWORD WINAPI GameSupervisorThread(LPVOID lpParam)
     //      crashtag checks exe+0x3D7180 / 0x3D7360; events stay as saved).
     //  "Pinturas exclusivas de console": -consoleliveries (bridge console_liveries.inc: the PS4 Blue and Xbox Green
     //      liveries are owned).
+    //  "Economia offline": ONRUSH_GS_LOCAL=1 (bridge gs_local.inc answers the GameSparks economy on this PC).
     wchar_t cmdLine[MAX_PATH + 128];
     bool unlockAll = ProfAllUnlocked(cfg->playerName);
     bool unlockCosmetics = !unlockAll && ProfUnlocked(cfg->playerName);
     bool liveries = ProfConsoleLiveries(cfg->playerName);
-    swprintf_s(cmdLine, L"\"%ls\"%ls%ls", targetExe,
+    bool economy = ProfOfflineEconomy(cfg->playerName);
+    SetEnvironmentVariableW(L"ONRUSH_GS_LOCAL", economy ? L"1" : nullptr);
+    // Online tab: the bridge's LAN mode (src/d3d12_x/lan.inc)
+    std::wstring room = cfg->onlineMode == 2 ? OnResolve(cfg->onlineAddr) : std::wstring();
+    const bool online = cfg->onlineMode == 1 || !room.empty();
+    SetEnvironmentVariableW(L"ONRUSH_LAN_JOIN", room.empty() ? nullptr : room.c_str());
+    swprintf_s(cmdLine, L"\"%ls\"%ls%ls%ls", targetExe,
                unlockAll ? L" -giveentitlements -unlockall" : unlockCosmetics ? L" -giveentitlements -unlockcosmetics" : L"",
-               liveries ? L" -consoleliveries" : L"");
-    LogPrintf(L"[LAUNCHER] Perfil: %ls | desbloqueio: %ls%ls\r\n", cfg->playerName,
-              unlockAll ? L"tudo" : unlockCosmetics ? L"cosméticos" : L"nenhum", liveries ? L" + pinturas de console" : L"");
+               liveries ? L" -consoleliveries" : L"", online ? L" -langame" : L"");
+    if (online) LogPrintf(L"[Online] %ls%ls\r\n", room.empty() ? L"criando uma sala" : L"entrando em ", room.c_str());
+    LogPrintf(L"[LAUNCHER] Perfil: %ls | desbloqueio: %ls%ls%ls\r\n", cfg->playerName,
+              unlockAll ? L"tudo" : unlockCosmetics ? L"cosméticos" : L"nenhum", liveries ? L" + pinturas de console" : L"",
+              economy ? L" | economia offline" : L"");
 
     // Only the debug option follows the game as a debugger (first-chance exceptions, debug output in this log):
     // NVIDIA DLSS does not start in a process that has a debugger. Crashes are logged by the bridge either way.

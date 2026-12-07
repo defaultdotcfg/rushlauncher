@@ -175,6 +175,7 @@ static ID3D12InfoQueue *g_pD3D12InfoQueue = nullptr;
 static ID3D12Device *g_pMainDevice = nullptr;
 static IDXGIFactory2 *g_pDXGIFactory2 = nullptr;
 namespace gfxopt { static bool TearingFlag(IDXGIFactory2 *f); }  // gfx_options.inc
+namespace capn { static void NameResource(void *res, const D3D12_RESOURCE_DESC &d, D3D12_HEAP_TYPE heap); }  // capture_names.h
 static ID3D12CommandQueue *g_pDirectCommandQueue = nullptr;
 static IDXGISwapChain1 *g_pMainSwapChain = nullptr;
 static ID3D12Resource *g_pSwapChainBuffers[4] = {};
@@ -934,6 +935,8 @@ ICoreApplicationEra : public IInspectable {
 
 // Global desktop window
 static HWND g_desktopHwnd = nullptr;
+static volatile bool g_showPending = false;      // window created hidden, shown on the first Present
+static volatile bool g_firstFrameShown = false;   // set when the first Present goes out (window background stays black until then)
 
 #include "display.inc"
 
@@ -989,7 +992,9 @@ static LRESULT CALLBACK DesktopWindowProc(HWND hwnd, UINT msg, WPARAM wParam,
     if ((wParam & 0xFFF0) == SC_KEYMENU) return 0;
     return DefWindowProcW(hwnd, msg, wParam, lParam);
   case WM_ERASEBKGND:
-    // Prevent GDI from overwriting Direct3D 12 backbuffers with background brush
+    // Prevent GDI from overwriting Direct3D 12 backbuffers with background brush. Before the first frame
+    // reaches the screen (startup, loading) the window would show white: paint it black instead.
+    if (!g_firstFrameShown) { RECT rc; GetClientRect(hwnd, &rc); FillRect((HDC)wParam, &rc, (HBRUSH)GetStockObject(BLACK_BRUSH)); }
     return 1;
   case WM_PAINT: {
     PAINTSTRUCT ps;
@@ -1047,7 +1052,15 @@ static HWND EnsureDesktopWindow() {
 
   if (NoFocusMode()) {
     windowStyle = WS_OVERLAPPEDWINDOW;  // shown below without activation
-    exStyle = WS_EX_APPWINDOW | WS_EX_NOACTIVATE;  // never topmost; Windows never activates it (alt-tab / closing another app)
+    // never topmost and never activated; a tool window has no taskbar button or Alt+Tab entry
+    exStyle = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    // placed past the right edge of the desktop: it keeps rendering (PrintWindow still captures it) but
+    // nothing shows on screen while the user works
+    const int w = start.right - start.left, h = start.bottom - start.top;
+    start.left = GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) + 64;
+    start.top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    start.right = start.left + w;
+    start.bottom = start.top + h;
   }
 
   g_desktopHwnd = CreateWindowExW(
@@ -1062,12 +1075,12 @@ static HWND EnsureDesktopWindow() {
     EnableWindow(g_desktopHwnd, FALSE);
     log_line("[window] ONRUSH_NO_FOCUS: window opened in the background\r\n");
   } else {
+    g_showPending = true;   // before Place(): the window stays hidden until the first Present
     display::CreateBackdrop(g_desktopHwnd);
     if (display::g_mode != display::M_WINDOWED) display::Place(g_desktopHwnd, display::g_mode);
-    ShowWindow(g_desktopHwnd, SW_SHOWNORMAL);
-    SetForegroundWindow(g_desktopHwnd);
-    SetActiveWindow(g_desktopHwnd);
-    SetFocus(g_desktopHwnd);
+    // Not shown yet: a flip swap chain's window is white until the first Present (seconds of shader/loading
+    // work). The first Present shows it, already holding the game's picture.
+    g_showPending = true;
   }
   UpdateWindow(g_desktopHwnd);
   log_line("[bridge] Created desktop HWND: %p (output %dx%d, %ls)\r\n", g_desktopHwnd, width, height,
@@ -1255,7 +1268,7 @@ public:
   }
   HRESULT STDMETHODCALLTYPE Activate(void) override {
     HWND hwnd = EnsureDesktopWindow();
-    ShowWindow(hwnd, NoFocusMode() ? SW_SHOWNOACTIVATE : SW_SHOW);
+    if (!g_showPending) ShowWindow(hwnd, NoFocusMode() ? SW_SHOWNOACTIVATE : SW_SHOW);   // else: the first Present shows it
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE Close(void) override { return S_OK; }
@@ -4064,6 +4077,7 @@ struct XINPUT_VIBRATION_RAW {
   WORD wLeftMotorSpeed;
   WORD wRightMotorSpeed;
 };
+#include "pad_extra.inc"  // DualSense over HID, haptics per controller family, auto button icons
 
 // Quick test mode: start with "-gameplay" (or ONRUSH_GAMEPLAY=1) to go straight into gameplay.
 // Turns on the options needed to leave the title screen (ONRUSH_REAL_JOBBUSY, ONRUSH_ORIG_PHASE_WORKER)
@@ -4113,6 +4127,7 @@ static bool InputEnvFlag(const char *name) {
 // Input is only accepted while one of this process' windows has focus, so
 // keystrokes / pad presses meant for other apps don't drive the game.
 // Set ONRUSH_INPUT_ANYFOCUS=1 to disable this check.
+static void MusicPadSkip();   // music.inc
 static bool GameWindowFocused() {
   static const bool s_anyFocus = InputEnvFlag("ONRUSH_INPUT_ANYFOCUS");
   if (s_anyFocus) return true;
@@ -4164,15 +4179,7 @@ static void ApplyStickDeadzone(SHORT x, SHORT y, SHORT deadzone, float *ox, floa
 }
 
 static void ApplyVibration(const GamepadVibration &vib) {
-  LONG active = s_activePad;
-  if (active < 0 || !s_pfnXInputSetState) return;
-  auto to16 = [](float v) -> WORD {
-    if (v < 0.0f) v = 0.0f;
-    if (v > 1.0f) v = 1.0f;
-    return (WORD)(v * 65535.0f);
-  };
-  XINPUT_VIBRATION_RAW v = {to16(vib.LeftMotorLevel), to16(vib.RightMotorLevel)};
-  s_pfnXInputSetState((DWORD)active, &v);
+  PadApplyVibration(vib);  // pad_extra.inc: DualSense / Xbox trigger motors / plain XInput, on a worker thread
 }
 
 // Xbox ERA button bits as exposed by this bridge (see IGamepadReading getters).
@@ -4293,7 +4300,7 @@ static void PollInput(RawGamepadReading *pReading) {
   mouse::Update(focused);
 
   XINPUT_STATE_RAW xstate = {};
-  if (focused && ReadXInput(&xstate)) {
+  if (focused && ReadPad(&xstate)) {
     WORD w = xstate.Gamepad.wButtons;
     if (w & 0x0001) pReading->Buttons |= 0x100;  // DPadUp
     if (w & 0x0002) pReading->Buttons |= 0x200;  // DPadDown
@@ -4398,6 +4405,8 @@ static void PollInput(RawGamepadReading *pReading) {
   //   ONRUSH_PRESS_SCRIPT="A@95,A@115,D@125"  -> button held 300 ms at N seconds after the first poll.
   //   Buttons: A B X Y, U D L R (d-pad), M (Menu), V (View).
   pReading->Buttons |= ScriptedButtons();
+  { static bool s_l3 = false; const bool l3 = (pReading->Buttons & 0x4000) != 0; if (l3 && !s_l3) MusicPadSkip(); s_l3 = l3; }
+  { static bool s_k = false; const bool k = GameWindowFocused() && (GetAsyncKeyState(VK_F8) & 0x8000) != 0; if (k && !s_k) MusicPadSkip(); s_k = k; }   // F8: next song (keyboard)   // L3: next song (music.inc)
   gfxopt::DiagTick();  // ONRUSH_GFX_SWITCH test hook (gfx_options.inc)
 
   // Debug-only autodrive (crash repro without a human driver): ONRUSH_AUTODRIVE=<sec>
@@ -4446,7 +4455,7 @@ static bool IsAdvanceInputHeld() {
     if (km.Down(KM_A) || km.Down(KM_X) || km.Down(KM_Y) || km.Down(KM_MENU)) return true;
   }
   XINPUT_STATE_RAW xs = {};
-  if (ReadXInput(&xs)) {
+  if (ReadPad(&xs)) {
     // A | B | X | Y | Start
     if (xs.Gamepad.wButtons & (0x1000 | 0x2000 | 0x4000 | 0x8000 | 0x0010)) return true;
   }
@@ -5640,6 +5649,8 @@ static MockMessageWebSocketFactory g_mockMessageWebSocketFactory;
 
 #include "connected_storage.inc"
 
+namespace gsl { static bool Enabled(); static HRESULT GetProductStatics(REFIID, void **); }  // DEV ONLY (gs_local.inc)
+
 static HRESULT WINAPI HookedRoGetActivationFactory(HSTRING activatableClassId,
                                                    const IID &iid,
                                                    void **factory) {
@@ -5732,6 +5743,8 @@ static HRESULT WINAPI HookedRoGetActivationFactory(HSTRING activatableClassId,
     return g_mockMessageWebSocketFactory.QueryInterface(iid, factory);
   }
 
+  if (raw && gsl::Enabled() && wcscmp(raw, L"Windows.Xbox.ApplicationModel.Store.Product") == 0)   // DEV ONLY
+    return gsl::GetProductStatics(iid, factory);
   if (raw && (wcsstr(raw, L"Windows.Xbox.Management.Deployment") != nullptr ||
               wcsstr(raw, L"Windows.ApplicationModel.Package") != nullptr)) {
     log_line("[bridge] -> Intercepted %ls with Universal Mock!\r\n", raw);
@@ -5850,6 +5863,8 @@ static HRESULT __cdecl HookedGetActivationFactoryByPCWSTR(void *pClassName,
     return g_mockMessageWebSocketFactory.QueryInterface(iid, factory);
   }
 
+  if (raw && gsl::Enabled() && wcscmp(raw, L"Windows.Xbox.ApplicationModel.Store.Product") == 0)   // DEV ONLY
+    return gsl::GetProductStatics(iid, factory);
   if (raw && wcsstr(raw, L"Windows.Xbox.Storage.ConnectedStorageSpace") != nullptr && CsEnabled()) {
     log_line("[vccorlib] -> Intercepted %ls with file-backed ConnectedStorage\r\n", raw);
     return g_csStatics.QueryInterface(iid, factory);
@@ -6841,6 +6856,9 @@ static bool SonyControllerConnected() {
   }
   return false;
 }
+static bool g_iconsAuto = false;           // ButtonIcons = Auto: the icons follow the pad in use
+static volatile LONG g_iconsPsNow = -1;    // -1 not applied yet, 0 Xbox art, 1 PlayStation art
+static void ApplyButtonIcons(HMODULE hExe, bool ps);
 static void PatchButtonIcons(HMODULE hExe) {
   wchar_t mode[32] = L"Auto";
   wchar_t ini[MAX_PATH] = {};
@@ -6848,11 +6866,22 @@ static void PatchButtonIcons(HMODULE hExe) {
     GetPrivateProfileStringW(L"Input", L"ButtonIcons", L"Auto", mode, 32, ini);
   GetEnvironmentVariableW(L"ONRUSH_BUTTON_ICONS", mode, 32);
   bool ps;
+  g_iconsAuto = false;
   if (!_wcsicmp(mode, L"PlayStation") || !_wcsicmp(mode, L"PS")) ps = true;
   else if (!_wcsicmp(mode, L"Xbox")) ps = false;
-  else ps = SonyControllerConnected();
-  log_line("[icons] button icons: %ls -> %s\r\n", mode, ps ? "PlayStation" : "Xbox");
-  if (!ps) return;
+  else { g_iconsAuto = true; ps = SonyControllerConnected(); }  // Auto: also follows the pad in use (RuntimeButtonIcons)
+  log_line("[icons] button icons: %ls -> %s%s\r\n", mode, ps ? "PlayStation" : "Xbox", g_iconsAuto ? " (follows the pad in use)" : "");
+  ApplyButtonIcons(hExe, ps);
+}
+
+// Auto mode: pad_extra.inc calls this when the pad in use changes family (or on a hot swap).
+static void RuntimeButtonIcons(bool ps) {
+  if (!g_iconsAuto || g_iconsPsNow == (ps ? 1 : 0)) return;
+  ApplyButtonIcons(GetModuleHandleW(nullptr), ps);
+}
+
+// Points the exe's Xbox icon names at the PlayStation art (ps = true) or restores the original pointers.
+static void ApplyButtonIcons(HMODULE hExe, bool ps) {
   static const char *const kMap[][2] = {
     {"input_icons:xbo_button_a", "input_icons:ps4_button_cross"},
     {"input_icons:xbo_button_b", "input_icons:ps4_button_circle"},
@@ -6874,22 +6903,34 @@ static void PatchButtonIcons(HMODULE hExe) {
     {"input_icons:xbo_button_dpad_right", "input_icons:ps4_button_dpad_right"},
   };
   static const struct { uint32_t rva, bytes; } kTables[] = {{0x01418D20, 0x200}, {0x01432F70, 0x70}};
-  const uintptr_t lo = (uintptr_t)hExe, hi = lo + 0x02000000;
-  int done = 0;
-  for (const auto &tb : kTables) {
-    const char **slot = (const char **)((uint8_t *)hExe + tb.rva);
-    const UINT count = tb.bytes / 8;
-    DWORD old = 0;
-    if (!VirtualProtect(slot, tb.bytes, PAGE_READWRITE, &old)) continue;
-    for (UINT i = 0; i < count; ++i) {
-      const char *s = slot[i];
-      if ((uintptr_t)s < lo || (uintptr_t)s >= hi) continue;
-      for (const auto &m : kMap)
-        if (!strcmp(s, m[0])) { slot[i] = m[1]; ++done; break; }
+  // The slots that hold an Xbox icon name, found once (before anything is patched), with both versions of the pointer.
+  struct IconSlot { const char **slot; const char *xbox; const char *psIcon; };
+  static std::vector<IconSlot> s_slots;
+  static bool s_scanned = false;
+  if (!s_scanned) {
+    s_scanned = true;
+    const uintptr_t lo = (uintptr_t)hExe, hi = lo + 0x02000000;
+    for (const auto &tb : kTables) {
+      const char **slot = (const char **)((uint8_t *)hExe + tb.rva);
+      const UINT count = tb.bytes / 8;
+      for (UINT i = 0; i < count; ++i) {
+        const char *s = slot[i];
+        if ((uintptr_t)s < lo || (uintptr_t)s >= hi) continue;
+        for (const auto &m : kMap)
+          if (!strcmp(s, m[0])) { s_slots.push_back({&slot[i], s, m[1]}); break; }
+      }
     }
-    VirtualProtect(slot, tb.bytes, old, &old);
   }
-  log_line("[icons] %d Xbox button icons pointed at the PlayStation ones\r\n", done);
+  int done = 0;
+  for (const auto &sl : s_slots) {
+    DWORD old = 0;
+    if (!VirtualProtect(sl.slot, sizeof(void *), PAGE_READWRITE, &old)) continue;
+    *sl.slot = ps ? sl.psIcon : sl.xbox;
+    VirtualProtect(sl.slot, sizeof(void *), old, &old);
+    ++done;
+  }
+  InterlockedExchange(&g_iconsPsNow, ps ? 1 : 0);
+  log_line("[icons] %d button icon slots now use the %s art\r\n", done, ps ? "PlayStation" : "Xbox");
 }
 
 // Set ONRUSH_ACP_WAIT=1 to keep the original behaviour.
@@ -7302,8 +7343,15 @@ static void PatchBootDoneFlag(HMODULE hExe) {
 #include "language.inc"
 #include "main_menu.inc"
 #include "console_liveries.inc"
+#include "camdiag.inc"   // DEV ONLY
+#include "gs_local.inc"  // DEV ONLY
 #include "profile_switch.inc"
+#include "overlay.inc"   // cards over the game (now playing, ...)
+#include "achievements.inc"   // the game's achievements as overlay cards
 #include "music.inc"
+#include "trax.inc"   // now-playing cards for the game's own soundtrack
+#include "pause_options.inc"
+#include "lan.inc"
 namespace ups { static void Install(HMODULE hExe); }   // upscaler.inc
 
 // Title screen without the dead online services. After "press A" the title state machine
@@ -7312,6 +7360,7 @@ namespace ups { static void Install(HMODULE hExe); }   // upscaler.inc
 // shows "CONTINUAR OFFLINE" and waits for A ([obj+0x380] == 4) before loading (state 5).
 // Both waits go: the timeout counts as expired at once and state 4 continues offline by itself.
 static void PatchSkipOnlineWait(HMODULE hExe) {
+  if (gsl::Enabled()) { log_line("[online] local GameSparks on: title screen waits for the sign-in\r\n"); return; }  // DEV ONLY
   uint8_t *timeout = (uint8_t *)hExe + 0x003B4EAC;  // cmp [rdi+2F0h], rax ; setg bl
   uint8_t *accept = (uint8_t *)hExe + 0x003B4F45;   // jne (A not pressed on "continue offline")
   static const uint8_t kTimeout[] = {0x48, 0x39, 0x87, 0xF0, 0x02, 0x00, 0x00, 0x0F, 0x9F, 0xC3};
@@ -7712,12 +7761,19 @@ static void PatchAllocThunk(HMODULE hExe) {
   lang::Install(hExe);
   mainmenu::Install(hExe);
   profsw::Install(hExe);
+  overlay::Install();
+  ach::Install(hExe);
   music::Install(hExe);
+  trax::Install(hExe);
+  pauseopt::Install(hExe);
   ups::Install(hExe);
   PatchSkipOnlineWait(hExe);
+  lan::Install((uint8_t *)hExe);
   PatchVoiceLanguage(hExe);
   PatchUnlockCosmetics(hExe);
   liveries::Install(hExe);
+  camdiag::Install(hExe);   // DEV ONLY
+  gsl::Install(hExe);       // DEV ONLY
   PatchLoadRace207210(hExe);
   PatchUserSlotF2C20(hExe);
   PatchNullGuard1E40C0(hExe);
@@ -8348,6 +8404,27 @@ bool IsUploadResource(ID3D12Resource* pRes) {
   return found;
 }
 
+// CPU copies of GPU-written buffers ("CPUReadbackBufferHeap" in the game): the GPU result is copied into them
+// (slot 84) and the game Map()s and reads them two frames later. They live in a READBACK heap, always COPY_DEST,
+// so they are also in g_UploadResources (no state transitions allowed on either heap type).
+static std::unordered_set<ID3D12Resource*> g_ReadbackResources;
+
+static void TrackReadbackResource(ID3D12Resource* pRes) {
+  if (!pRes) return;
+  AcquireSRWLockExclusive(&g_UploadResLock);
+  g_UploadResources.insert(pRes);
+  g_ReadbackResources.insert(pRes);
+  ReleaseSRWLockExclusive(&g_UploadResLock);
+}
+
+bool IsReadbackResource(ID3D12Resource* pRes) {
+  if (!pRes) return false;
+  AcquireSRWLockShared(&g_UploadResLock);
+  bool found = (g_ReadbackResources.find(pRes) != g_ReadbackResources.end());
+  ReleaseSRWLockShared(&g_UploadResLock);
+  return found;
+}
+
 typedef HRESULT(STDMETHODCALLTYPE *PFN_ResourceMap)(ID3D12Resource *, UINT,
                                                     const D3D12_RANGE *,
                                                     void **);
@@ -8369,6 +8446,9 @@ HookedResourceMap(ID3D12Resource *pRes, UINT Subresource,
                    ? g_TrueResourceMap(pRes, Subresource, pReadRange, ppData)
                    : E_FAIL;
   void *mappedPtr = (ppData && SUCCEEDED(hr)) ? *ppData : nullptr;
+  { static const bool s_sm = GetEnvironmentVariableA("ONRUSH_UAVDUMP_EVERY", nullptr, 0) > 0; static volatile LONG s_smn = 0;   // dev diag: maps of 28/12-byte buffers
+    if (s_sm) { D3D12_RESOURCE_DESC rd_ = {}; __try { rd_ = pRes->GetDesc(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+      if (rd_.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && (rd_.Width == 28 || rd_.Width == 12) && InterlockedIncrement(&s_smn) <= 100) { char b_[200]; sprintf_s(b_, "[smallmap] res=%p w=%llu flags=0x%X caller=game+0x%llX hr=%08lX ptr=%p", (void*)pRes, (unsigned long long)rd_.Width, (unsigned)rd_.Flags, (unsigned long long)rva, (unsigned long)hr, mappedPtr); log_line("%s\r\n", b_); } } }
 
   if (IsStagingBuffer(pRes)) {
     log_line("[d3d12_x] STAGING_36B Resource::Map(%p, Sub=%u, pReadRange=%p, "
@@ -8429,6 +8509,9 @@ HookedResourceGetGPUVirtualAddress(ID3D12Resource *pRes) {
   uintptr_t rva =
       (hExe && retAddr >= hExe) ? ((uintptr_t)retAddr - (uintptr_t)hExe) : 0;
 
+  { static const bool s_sm = GetEnvironmentVariableA("ONRUSH_UAVDUMP_EVERY", nullptr, 0) > 0; static volatile LONG s_smn = 0;   // dev diag: who asks the small exposure buffers' VA
+    if (s_sm) { D3D12_RESOURCE_DESC rd_ = {}; __try { rd_ = pRes->GetDesc(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+      if (rd_.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && (rd_.Width == 28 || rd_.Width == 12) && InterlockedIncrement(&s_smn) <= 200) { char b_[160]; sprintf_s(b_, "[smallva] res=%p w=%llu flags=0x%X caller=game+0x%llX va=%llX", (void*)pRes, (unsigned long long)rd_.Width, (unsigned)rd_.Flags, (unsigned long long)rva, (unsigned long long)va); log_line("%s\r\n", b_); } } }
   if (IsStagingBuffer(pRes)) {
     log_line("[d3d12_x] STAGING_36B Resource::GetGPUVirtualAddress(%p) "
              "caller=game+0x%llX -> 0x%016llX\r\n",
@@ -8741,9 +8824,13 @@ static PFN_CreateUAV g_TrueCreateUAV = nullptr;
 static PFN_CopyDescriptorsSimple g_TrueCopyDescriptorsSimple = nullptr;
 static PFN_CopyDescriptors g_TrueCopyDescriptors = nullptr;
 
+static ID3D12Resource* g_SmallUav[16]; static volatile LONG g_SmallUavN = 0;   // dev diag (ONRUSH_UAVDUMP_EVERY)
 static void STDMETHODCALLTYPE HookedCreateSRV(ID3D12Device *This, ID3D12Resource *pRes, const D3D12_SHADER_RESOURCE_VIEW_DESC *pDesc, D3D12_CPU_DESCRIPTOR_HANDLE dest) {
   if (pRes && dest.ptr > 0x10000)
     DescTrack_Set(dest.ptr, { pRes, pDesc ? pDesc->Format : DXGI_FORMAT_UNKNOWN, pDesc ? (UINT)pDesc->ViewDimension : 0, 1 });
+  { bool hit_ = false; for (LONG q_ = 0; q_ < g_SmallUavN && q_ < 16; ++q_) if (g_SmallUav[q_] == pRes) hit_ = true;
+    static volatile LONG s_smn = 0; if (hit_ && InterlockedIncrement(&s_smn) <= 60) { void* ra_ = _ReturnAddress(); HMODULE hx = GetModuleHandleW(nullptr); char b_[220];
+      sprintf_s(b_, "[smallsrv] res=%p dim=%d fmt=%d first=%llu n=%u stride=%u flags=%u dest=%llX caller=game+0x%llX", (void*)pRes, pDesc ? (int)pDesc->ViewDimension : -1, pDesc ? (int)pDesc->Format : -1, pDesc ? (unsigned long long)pDesc->Buffer.FirstElement : 0ull, pDesc ? pDesc->Buffer.NumElements : 0u, pDesc ? pDesc->Buffer.StructureByteStride : 0u, pDesc ? (unsigned)pDesc->Buffer.Flags : 0u, (unsigned long long)dest.ptr, (unsigned long long)((uintptr_t)ra_ - (uintptr_t)hx)); log_line("%s\r\n", b_); } }
   { static const bool s_log = GetEnvironmentVariableA("ONRUSH_LOG_SRVBUF", nullptr, 0) > 0; static volatile LONG s_n = 0;
     static volatile LONG s_nt = 0;
     if (s_log && pDesc && pDesc->ViewDimension != D3D12_SRV_DIMENSION_BUFFER && pDesc->Shader4ComponentMapping != 0x1688u && InterlockedIncrement(&s_nt) <= 400)
@@ -8774,7 +8861,7 @@ static void EnsureCtrBuf(ID3D12Device* dev) {
   dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, __uuidof(ID3D12Resource), (void**)&g_CtrBuf);
   log_line("[ctr] counter buffer %p va=%llX\r\n", (void*)g_CtrBuf, g_CtrBuf ? (unsigned long long)g_CtrBuf->GetGPUVirtualAddress() : 0ull);
 }
-static void RecordRsCbvSlots(void* rs, const D3D12_ROOT_SIGNATURE_DESC* d); static void Diag_RecordRs(void* rs, const D3D12_ROOT_SIGNATURE_DESC* d);
+static void RecordRsCbvSlots(void* rs, const D3D12_ROOT_SIGNATURE_DESC* d); static void RecordRsLayout(void* rs, const D3D12_ROOT_SIGNATURE_DESC* d); static void Diag_RecordRs(void* rs, const D3D12_ROOT_SIGNATURE_DESC* d);
 static HRESULT STDMETHODCALLTYPE HookedCreateRootSignature(ID3D12Device *dev, UINT nodeMask, const void *blob, SIZE_T len, REFIID riid, void **ppv) {
   static const bool s_off = GetEnvironmentVariableA("ONRUSH_NO_CTR_PARAM", nullptr, 0) > 0;
   if (!s_off && blob && len) {
@@ -8792,7 +8879,7 @@ static HRESULT STDMETHODCALLTYPE HookedCreateRootSignature(ID3D12Device *dev, UI
         ID3DBlob* out = nullptr; ID3DBlob* err = nullptr;
         if (SUCCEEDED(pSer(&nd, D3D_ROOT_SIGNATURE_VERSION_1, &out, &err)) && out) {
           HRESULT hr = CreateRootSignatureNoted(dev, nodeMask, out->GetBufferPointer(), out->GetBufferSize(), riid, ppv);
-          if (SUCCEEDED(hr) && ppv && *ppv) { AcquireSRWLockExclusive(&g_RsLock); g_RsExtraParam[*ppv] = d->NumParameters; ReleaseSRWLockExclusive(&g_RsLock); EnsureCtrBuf(dev); RecordRsCbvSlots(*ppv, d); Diag_RecordRs(*ppv, d);
+          if (SUCCEEDED(hr) && ppv && *ppv) { AcquireSRWLockExclusive(&g_RsLock); g_RsExtraParam[*ppv] = d->NumParameters; ReleaseSRWLockExclusive(&g_RsLock); EnsureCtrBuf(dev); RecordRsCbvSlots(*ppv, d); RecordRsLayout(*ppv, d); Diag_RecordRs(*ppv, d);
             static volatile LONG s_n = 0; if (InterlockedIncrement(&s_n) <= 10) log_line("[ctr] root signature %p extended: counter UAV at param %u\r\n", *ppv, d->NumParameters); }
           out->Release(); if (err) err->Release(); des->Release();
           if (SUCCEEDED(hr)) return hr;
@@ -8899,6 +8986,18 @@ static void STDMETHODCALLTYPE HookedCreateCBV(ID3D12Device *This, const D3D12_CO
 ID3D12Resource* g_bigCopySrc = nullptr;
 // CBV slot offsets of every descriptor-table parameter, per root signature (filled by HookedCreateRootSignature).
 static std::unordered_map<void*, std::vector<std::vector<UINT>>> g_RsCbvSlots; static SRWLOCK g_RsCbvLock = SRWLOCK_INIT;
+static std::unordered_map<void*, std::string> g_RsLayout;   // dev diag: root signature layout text (ONRUSH_ROOTVA_CS)
+void RsLayoutLog(void* rs) { std::string t; AcquireSRWLockShared(&g_RsLock); auto it = g_RsLayout.find(rs); if (it != g_RsLayout.end()) t = it->second; ReleaseSRWLockShared(&g_RsLock); log_line("[rslayout] rs=%p %s\r\n", rs, t.c_str()); }
+static void RecordRsLayout(void* rs, const D3D12_ROOT_SIGNATURE_DESC* d) {
+  std::string t; char b[96];
+  for (UINT i = 0; i < d->NumParameters; ++i) { const D3D12_ROOT_PARAMETER& p = d->pParameters[i];
+    sprintf_s(b, " | p%u t%d", i, (int)p.ParameterType); t += b;
+    if (p.ParameterType == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE) for (UINT r = 0; r < p.DescriptorTable.NumDescriptorRanges; ++r) { const D3D12_DESCRIPTOR_RANGE& rg = p.DescriptorTable.pDescriptorRanges[r];
+      sprintf_s(b, " [%c%u sp%u n%d off%d]", "tucs"[rg.RangeType & 3], rg.BaseShaderRegister, rg.RegisterSpace, (int)rg.NumDescriptors, (int)rg.OffsetInDescriptorsFromTableStart); t += b; }
+    else if (p.ParameterType != D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS) { sprintf_s(b, " r%u sp%u", p.Descriptor.ShaderRegister, p.Descriptor.RegisterSpace); t += b; }
+    else { sprintf_s(b, " b%u sp%u n%u", p.Constants.ShaderRegister, p.Constants.RegisterSpace, p.Constants.Num32BitValues); t += b; } }
+  AcquireSRWLockExclusive(&g_RsLock); g_RsLayout[rs] = t; ReleaseSRWLockExclusive(&g_RsLock);
+}
 static void RecordRsCbvSlots(void* rs, const D3D12_ROOT_SIGNATURE_DESC* d) {
   std::vector<std::vector<UINT>> v(d->NumParameters);
   for (UINT i = 0; i < d->NumParameters; ++i) {
@@ -9003,6 +9102,12 @@ static void STDMETHODCALLTYPE HookedCreateUAV(ID3D12Device *This, ID3D12Resource
   { static volatile LONG s_nu = 0; static volatile LONG s_nuc = 0; LONG iu = InterlockedIncrement(&s_nu); if (pCounter) InterlockedIncrement(&s_nuc);
     if ((pCounter && s_nuc <= 40) || iu <= 8) log_line("[uav] #%ld res=%p counter=%p dim=%d fmt=%d first=%llu n=%u stride=%u counterOff=%llu\r\n", (long)iu, (void*)pRes, (void*)pCounter, pDesc ? (int)pDesc->ViewDimension : -1, pDesc ? (int)pDesc->Format : -1,
              pDesc ? (unsigned long long)pDesc->Buffer.FirstElement : 0ull, pDesc ? (UINT)pDesc->Buffer.NumElements : 0u, pDesc ? (UINT)pDesc->Buffer.StructureByteStride : 0u, pDesc ? (unsigned long long)pDesc->Buffer.CounterOffsetInBytes : 0ull); }
+  { static const bool s_sm = GetEnvironmentVariableA("ONRUSH_UAVDUMP_EVERY", nullptr, 0) > 0; static volatile LONG s_smn = 0;   // dev diag: views of the small exposure buffers
+    D3D12_RESOURCE_DESC rd_ = {}; if (s_sm && pRes) { __try { rd_ = pRes->GetDesc(); } __except (EXCEPTION_EXECUTE_HANDLER) {} }
+    if (s_sm && pRes && rd_.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && (rd_.Width == 28 || rd_.Width == 12) && InterlockedIncrement(&s_smn) <= 60) {
+      char b_[256]; sprintf_s(b_, "[smalluav] res=%p w=%llu dim=%d fmt=%d first=%llu n=%u stride=%u flags=%u counter=%p dest=%llX", (void*)pRes, (unsigned long long)rd_.Width, pDesc ? (int)pDesc->ViewDimension : -1, pDesc ? (int)pDesc->Format : -1, pDesc ? (unsigned long long)pDesc->Buffer.FirstElement : 0ull, pDesc ? pDesc->Buffer.NumElements : 0u, pDesc ? pDesc->Buffer.StructureByteStride : 0u, pDesc ? (unsigned)pDesc->Buffer.Flags : 0u, (void*)pCounter, (unsigned long long)dest.ptr); log_line("%s\r\n", b_);
+      bool seen_ = false; for (LONG q_ = 0; q_ < g_SmallUavN && q_ < 16; ++q_) if (g_SmallUav[q_] == pRes) seen_ = true;
+      if (!seen_) { LONG i_ = InterlockedIncrement(&g_SmallUavN) - 1; if (i_ < 16) g_SmallUav[i_] = pRes; } } }
   // Hidden-counter emulation: every structured buffer UAV gets a private 4-byte counter slot (4096-aligned) if the game gave none.
   static ID3D12Resource* s_ctrPool = nullptr; static volatile LONG s_ctrNext = 0; static const bool s_ctrOn = GetEnvironmentVariableA("ONRUSH_NO_COUNTER_POOL", nullptr, 0) == 0;
   D3D12_UNORDERED_ACCESS_VIEW_DESC ctrDesc;
@@ -9573,19 +9678,19 @@ static HRESULT STDMETHODCALLTYPE HookedCreatePlacedResourceX(
              cleanDesc.Layout, (unsigned long long)cleanDesc.Alignment,
              cleanDesc.Flags, (UINT)state);
   } else if (isStaging36 || isCpuStagingBuffer) {
-    heapProps.Type = D3D12_HEAP_TYPE_UPLOAD;
+    heapProps.Type = D3D12_HEAP_TYPE_READBACK;
     heapProps.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
     heapProps.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
-    state = D3D12_RESOURCE_STATE_GENERIC_READ;
+    state = D3D12_RESOURCE_STATE_COPY_DEST;
 
-    log_line("[d3d12_x] TRANSLATING STAGING BUFFER (Width=36, Flags=0, Durango "
+    log_line("[d3d12_x] TRANSLATING CPU READBACK BUFFER (Flags=0, Durango "
              "State=0x400):\r\n");
     log_line("  Durango received: Dim=%d, Width=%llu, Flags=0x%X, "
              "InitialState=0x%X (COPY_DEST)\r\n",
              cleanDesc.Dimension, (unsigned long long)cleanDesc.Width,
              cleanDesc.Flags, (UINT)InitialState);
-    log_line("  Desktop used:     HeapType=D3D12_HEAP_TYPE_UPLOAD (%d), "
-             "State=D3D12_RESOURCE_STATE_GENERIC_READ (0x%X)\r\n",
+    log_line("  Desktop used:     HeapType=D3D12_HEAP_TYPE_READBACK (%d), "
+             "State=D3D12_RESOURCE_STATE_COPY_DEST (0x%X)\r\n",
              heapProps.Type, (UINT)state);
   } else {
     heapProps.Type = D3D12_HEAP_TYPE_DEFAULT;
@@ -9650,6 +9755,7 @@ static HRESULT STDMETHODCALLTYPE HookedCreatePlacedResourceX(
       if (heapProps.Type == D3D12_HEAP_TYPE_UPLOAD) {
         TrackUploadResource((ID3D12Resource *)*ppvResource);
       }
+      if (heapProps.Type == D3D12_HEAP_TYPE_READBACK) TrackReadbackResource((ID3D12Resource *)*ppvResource);
       if (cleanDesc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
         LONG ix = InterlockedIncrement(&g_placedBufCount) - 1;
         if (ix < 20000) {
@@ -9679,6 +9785,7 @@ static HRESULT STDMETHODCALLTYPE HookedCreatePlacedResourceX(
                  cleanDesc.Layout, (unsigned long long)cleanDesc.Alignment,
                  (UINT)state);
       }
+      capn::NameResource(*ppvResource, cleanDesc, heapProps.Type);
       WrapResource(ppvResource);
       RegisterReturnedResource(*ppvResource);
     }
@@ -9780,6 +9887,7 @@ static HRESULT STDMETHODCALLTYPE HookedCreateCommittedResource(
         TrackUploadResource((ID3D12Resource *)*ppvResource);
       }
       TrackResourceState((ID3D12Resource *)*ppvResource, stateToUse);
+      capn::NameResource(*ppvResource, cleanDesc, heapProps.Type);
       WrapResource(ppvResource);
       RegisterReturnedResource(*ppvResource);
     }
@@ -9936,8 +10044,8 @@ static void LogCbvDumpImpl(const D3D12_GPU_VIRTUAL_ADDRESS* cbv) {
     if (!hit) { char b[96]; sprintf_s(b, "[cbvdump] #%ld param%d va=%llX NOT-IN-PLACED\r\n", call, pi, (unsigned long long)va); log_line("%s", b); continue; }
     const float* f = (const float*)((const uint8_t*)hit->cpu + (va - hit->va)); UINT64 rows = (hit->size - (va - hit->va)) / 16; if (rows > 150) rows = 150;
     for (UINT64 r = 0; r < rows; ++r) {
-      if (!(r < 26 || r == 77 || r == 123 || r == 141)) continue;
-      char b[200]; sprintf_s(b, "[cbvdump] #%ld p%d row%llu %g %g %g %g\r\n", call, pi, (unsigned long long)r, f[r * 4], f[r * 4 + 1], f[r * 4 + 2], f[r * 4 + 3]); log_line("%s", b);
+      if (!(r < 26 || r == 77 || r == 123 || r == 141 || (r >= 143 && r <= 146))) continue;
+      char b[240]; sprintf_s(b, "[cbvdump] #%ld p%d va=%llX row%llu %g %g %g %g w=%08X\r\n", call, pi, (unsigned long long)va, (unsigned long long)r, f[r * 4], f[r * 4 + 1], f[r * 4 + 2], f[r * 4 + 3], ((const uint32_t*)f)[r * 4 + 3]); log_line("%s", b);
     }
   }
 }
@@ -9953,7 +10061,9 @@ static void *g_WrappedQueueVtable[32] = {};
 static bool g_QueueVtableInitialized = false;
 
 // ---- Execute-time state prologue (see "Per-command-list resource state tracking") ----
+// `fence`: the queue fence value that ends the slot's use; kProloguePending from its recording to its submission.
 struct PrologueSlot { ID3D12CommandAllocator *alloc; ID3D12GraphicsCommandList *list; UINT64 fence; };
+static const UINT64 kProloguePending = ~0ull;
 struct PrologueQueueState {
   ID3D12Fence *fence = nullptr;
   UINT64 nextValue = 0;
@@ -9974,7 +10084,7 @@ static ID3D12CommandList *AcquirePrologueList(ID3D12CommandQueue *q, D3D12_COMMA
   }
   UINT64 done = qs.fence->GetCompletedValue();
   for (size_t i = 0; i < qs.busySlots.size();) {
-    if (qs.busySlots[i].fence <= done) { qs.freeSlots.push_back(qs.busySlots[i]); qs.busySlots.erase(qs.busySlots.begin() + i); }
+    if (qs.busySlots[i].fence != kProloguePending && qs.busySlots[i].fence <= done) { qs.freeSlots.push_back(qs.busySlots[i]); qs.busySlots.erase(qs.busySlots.begin() + i); }
     else ++i;
   }
   PrologueSlot slot = {};
@@ -9992,7 +10102,7 @@ static ID3D12CommandList *AcquirePrologueList(ID3D12CommandQueue *q, D3D12_COMMA
     slot.list->ResourceBarrier(n, bars.data() + off);
   }
   if (FAILED(slot.list->Close())) { qs.freeSlots.push_back(slot); return nullptr; }
-  slot.fence = 0;
+  slot.fence = kProloguePending;
   qs.busySlots.push_back(slot);
   *outQs = &qs; *outSlot = &qs.busySlots.back();
   return slot.list;
@@ -10014,10 +10124,12 @@ static void RecordQueueFenceOp(char op, ID3D12CommandQueue *q, ID3D12Fence *f, U
 }
 static HRESULT STDMETHODCALLTYPE HookedQueueSignal(ID3D12CommandQueue *q, ID3D12Fence *f, UINT64 v) {
   RecordQueueFenceOp('S', q, f, v, _ReturnAddress());
+  if (capn::On()) return capn::QSubmit(q, 'S', f, v, 0, nullptr);
   return g_TrueQueueSignal(q, f, v);
 }
 static HRESULT STDMETHODCALLTYPE HookedQueueWait(ID3D12CommandQueue *q, ID3D12Fence *f, UINT64 v) {
   RecordQueueFenceOp('W', q, f, v, _ReturnAddress());
+  if (capn::On()) return capn::QSubmit(q, 'W', f, v, 0, nullptr);
   return g_TrueQueueWait(q, f, v);
 }
 static void DumpQueueFenceHistory() {
@@ -10109,7 +10221,9 @@ HookedExecuteCommandLists(ID3D12CommandQueue *pQueue, UINT NumCommandLists,
     }
   }
 
-  if (!validLists.empty() && g_TrueExecuteCommandLists)
+  if (!validLists.empty() && capn::On())
+    capn::QSubmit(pQueue, 'E', nullptr, 0, (UINT)validLists.size(), validLists.data());
+  else if (!validLists.empty() && g_TrueExecuteCommandLists)
     g_TrueExecuteCommandLists(pQueue, (UINT)validLists.size(), validLists.data());
   if (!prologueUsed.empty()) {
     AcquireSRWLockExclusive(&g_prologueLock);
@@ -10118,7 +10232,7 @@ HookedExecuteCommandLists(ID3D12CommandQueue *pQueue, UINT NumCommandLists,
       UINT64 v = ++qs.nextValue;
       pQueue->Signal(qs.fence, v);
       for (auto &pu : prologueUsed)
-        for (auto &bs : qs.busySlots) if (bs.list == pu.second && bs.fence == 0) bs.fence = v;
+        for (auto &bs : qs.busySlots) if (bs.list == pu.second && bs.fence == kProloguePending) bs.fence = v;
     }
     ReleaseSRWLockExclusive(&g_prologueLock);
   }
@@ -10200,6 +10314,7 @@ static HRESULT STDMETHODCALLTYPE HookedCreateCommandQueueX(
         g_TrueQueueWait = (PFN_QueueFenceOp)origQueueVtbl[15];
         g_WrappedQueueVtable[14] = (void *)&HookedQueueSignal;
         g_WrappedQueueVtable[15] = (void *)&HookedQueueWait;
+        capn::g_q = { (capn::PFN_QExec)origQueueVtbl[10], (capn::PFN_QFence)origQueueVtbl[14], (capn::PFN_QFence)origQueueVtbl[15] };
         g_QueueVtableInitialized = true;
         log_line("[d3d12_x] Intercepted "
                  "ID3D12CommandQueue::ExecuteCommandLists (slot 10)\r\n");
@@ -10656,6 +10771,7 @@ static HRESULT STDMETHODCALLTYPE HookedCreateGraphicsPipelineStateX(
   }
 
   HRESULT hr = E_FAIL;
+  bool usedTranslated = pDescToUse != pDesc;
   if (g_TrueCreateGraphicsPipelineState) {
     hr = psodc::CreateGraphics(g_TrueCreateGraphicsPipelineState, pDevice, pDescToUse, riid, ppvPipelineState);
     if (SUCCEEDED(hr) && t_psoPsUntranslated && ppvPipelineState && *ppvPipelineState) MarkPsoUntranslatedPs(*ppvPipelineState);
@@ -10666,9 +10782,18 @@ static HRESULT STDMETHODCALLTYPE HookedCreateGraphicsPipelineStateX(
       for (UINT ie = 0; ie < pDesc->InputLayout.NumElements; ++ie) { const D3D12_INPUT_ELEMENT_DESC& e = pDesc->InputLayout.pInputElementDescs[ie];
         log_line("[xlate]   IL[%u] %s%u fmt=%d slot=%u off=%u cls=%d\r\n", ie, e.SemanticName, e.SemanticIndex, (int)e.Format, e.InputSlot, e.AlignedByteOffset, (int)e.InputSlotClass); }
       hr = g_TrueCreateGraphicsPipelineState(pDevice, pDesc, riid, ppvPipelineState);
+      usedTranslated = false;
     }
     log_line("  -> CreateGraphicsPipelineState returned hr=0x%08lX, pso=%p\r\n",
              (unsigned long)hr, *ppvPipelineState);
+    if (capn::On() && SUCCEEDED(hr) && *ppvPipelineState && pDesc) {
+      char nm[192] = "", part[40];
+      const D3D12_SHADER_BYTECODE *st[4] = { &pDesc->VS, &pDesc->DS, &pDesc->GS, &pDesc->PS }; const char *tag[4] = { "VS", "DS", "GS", "PS" };
+      for (int k = 0; k < 4; ++k) if (st[k]->pShaderBytecode && st[k]->BytecodeLength > 16) {
+        sprintf_s(part, "%s%s %016llx", nm[0] ? " " : "", tag[k], (unsigned long long)Fnv1a64(st[k]->pShaderBytecode, st[k]->BytecodeLength)); strcat_s(nm, part); }
+      if (!usedTranslated) strcat_s(nm, " (not translated)");
+      capn::NamePso(*ppvPipelineState, nm);
+    }
     if (SUCCEEDED(hr) && *ppvPipelineState && pDesc) {
       log_line("  [pso_cache] pso=%p, VS=%p (len=%zu), PS=%p (len=%zu)\r\n",
                *ppvPipelineState,
@@ -10684,9 +10809,14 @@ static HRESULT STDMETHODCALLTYPE HookedCreateGraphicsPipelineStateX(
             LONG k = InterlockedIncrement(&g_dbgPsoN) - 1;
             if (k < 8) g_dbgPso[k] = *ppvPipelineState;
             const D3D12_RENDER_TARGET_BLEND_DESC &b = pDesc->BlendState.RenderTarget[0];
-            log_line("[pshash] PSO %p ps=%s numRT=%u rtv0=%d blendEn=%d src=%d dst=%d op=%d srcA=%d dstA=%d opA=%d mask=%u logicOp=%d dsv=%d depth=%d\r\n",
+            log_line("[pshash] PSO %p ps=%s numRT=%u rtv0=%d blendEn=%d src=%d dst=%d op=%d srcA=%d dstA=%d opA=%d mask=%u logicOp=%d dsv=%d depth=%d func=%d wr=%d stencil=%d cull=%d dclip=%d\r\n",
                      *ppvPipelineState, hx, pDesc->NumRenderTargets, (int)pDesc->RTVFormats[0], (int)b.BlendEnable, (int)b.SrcBlend, (int)b.DestBlend, (int)b.BlendOp,
-                     (int)b.SrcBlendAlpha, (int)b.DestBlendAlpha, (int)b.BlendOpAlpha, (unsigned)b.RenderTargetWriteMask, (int)b.LogicOpEnable, (int)pDesc->DSVFormat, (int)pDesc->DepthStencilState.DepthEnable);
+                     (int)b.SrcBlendAlpha, (int)b.DestBlendAlpha, (int)b.BlendOpAlpha, (unsigned)b.RenderTargetWriteMask, (int)b.LogicOpEnable, (int)pDesc->DSVFormat, (int)pDesc->DepthStencilState.DepthEnable, (int)pDesc->DepthStencilState.DepthFunc, (int)pDesc->DepthStencilState.DepthWriteMask, (int)pDesc->DepthStencilState.StencilEnable, (int)pDesc->RasterizerState.CullMode, (int)pDesc->RasterizerState.DepthClipEnable);
+            for (UINT ri = 1; ri < pDesc->NumRenderTargets && ri < 8; ++ri) {
+              const D3D12_RENDER_TARGET_BLEND_DESC &bi = pDesc->BlendState.RenderTarget[pDesc->BlendState.IndependentBlendEnable ? ri : 0];
+              log_line("[pshash]   rt%u fmt=%d blendEn=%d src=%d dst=%d op=%d srcA=%d dstA=%d opA=%d mask=%u\r\n", ri, (int)pDesc->RTVFormats[ri], (int)bi.BlendEnable,
+                       (int)bi.SrcBlend, (int)bi.DestBlend, (int)bi.BlendOp, (int)bi.SrcBlendAlpha, (int)bi.DestBlendAlpha, (int)bi.BlendOpAlpha, (unsigned)bi.RenderTargetWriteMask);
+            }
           }
         } }
       PsoShaderBlobs blobs;
@@ -10952,9 +11082,14 @@ static HRESULT STDMETHODCALLTYPE HookedCreateComputePipelineStateX(
       log_line("[xlate] translated CS rejected (hr=0x%08lX) -> original\r\n", (unsigned long)hr);
       LogD3D12Failure(pDevice, "translated CreateComputePipelineState", hr);
       hr = g_TrueCreateComputePipelineState(pDevice, pDesc, riid, ppvPipelineState);
+      pDescCS = pDesc;
     }
     log_line("  -> CreateComputePipelineState returned hr=0x%08lX, pso=%p\r\n",
              (unsigned long)hr, *ppvPipelineState);
+    if (capn::On() && SUCCEEDED(hr) && *ppvPipelineState && pDesc && pDesc->CS.pShaderBytecode && pDesc->CS.BytecodeLength > 16) {
+      char nm[64]; sprintf_s(nm, "CS %016llx%s", (unsigned long long)Fnv1a64(pDesc->CS.pShaderBytecode, pDesc->CS.BytecodeLength), pDescCS == pDesc ? " (not translated)" : "");
+      capn::NamePso(*ppvPipelineState, nm);
+    }
     if (SUCCEEDED(hr) && *ppvPipelineState && pDesc) {
       log_line("  [pso_cache] pso=%p, CS=%p (len=%zu)\r\n",
                *ppvPipelineState,
@@ -12162,6 +12297,52 @@ static void GpuGeoProbe() {
       else log_line("[gpugeo] #%ld draw#%u VB nonzero=%d/%llu stride=%u first=%g %g %g %g %g %g %g %g\r\n", (long)i, g_geoProbe[i].draw, nz, (unsigned long long)nw, g_geoProbe[i].stride, f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7]); }
     D3D12_RANGE wr = { 0, 0 }; rb->Unmap(0, &wr); }
 }
+// ONRUSH_UAVDUMP_EVERY=N: every N frames, GPU contents of the small tracked UAV buffers (28/12 bytes) as floats
+static void GpuDumpSmallUavs(long frame) {
+  if (!g_pMainDevice) return; int n = g_NumTrackedUavBuffers; if (n > 64) n = 64;
+  static ID3D12CommandQueue* q = nullptr; static ID3D12CommandAllocator* ca = nullptr; static ID3D12GraphicsCommandList* cl = nullptr; static ID3D12Fence* fence = nullptr; static ID3D12Resource* rb = nullptr; static UINT64 fv = 0;
+  if (!q) { D3D12_COMMAND_QUEUE_DESC qd = {}; qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT; if (FAILED(g_pMainDevice->CreateCommandQueue(&qd, __uuidof(ID3D12CommandQueue), (void**)&q))) return;
+    g_pMainDevice->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, __uuidof(ID3D12CommandAllocator), (void**)&ca);
+    g_pMainDevice->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, ca, nullptr, __uuidof(ID3D12GraphicsCommandList), (void**)&cl); cl->Close();
+    g_pMainDevice->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), (void**)&fence);
+    D3D12_HEAP_PROPERTIES hp = {}; hp.Type = D3D12_HEAP_TYPE_READBACK; D3D12_RESOURCE_DESC bd = {}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = 64 * 64; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (FAILED(g_pMainDevice->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, __uuidof(ID3D12Resource), (void**)&rb))) return; }
+  ca->Reset(); cl->Reset(ca, nullptr); UINT64 w[64] = {}; ID3D12Resource* src[64] = {};
+  n = g_SmallUavN; if (n > 16) n = 16; for (int i = 0; i < n; ++i) src[i] = g_SmallUav[i];
+  for (int i = 0; i < n; ++i) { D3D12_RESOURCE_DESC rd = {}; if (!src[i] || !SafeGetResourceDesc(src[i], &rd) || (rd.Width != 28 && rd.Width != 12)) continue; w[i] = rd.Width; cl->CopyBufferRegion(rb, (UINT64)i * 64, src[i], 0, w[i]); }
+  cl->Close(); ID3D12CommandList* lists[] = { cl }; q->ExecuteCommandLists(1, lists); q->Signal(fence, ++fv);
+  HANDLE ev = CreateEventA(nullptr, FALSE, FALSE, nullptr); fence->SetEventOnCompletion(fv, ev); WaitForSingleObject(ev, 3000); CloseHandle(ev);
+  uint8_t* mp = nullptr; D3D12_RANGE rr = { 0, 64 * 64 };
+  if (SUCCEEDED(rb->Map(0, &rr, (void**)&mp)) && mp) {
+    for (int i = 0; i < n; ++i) { if (!w[i]) continue; const float* f = (const float*)(mp + i * 64); char b[300]; int o = sprintf_s(b, "[uavdump] f%ld small[%d] res=%p w=%llu:", frame, i, (void*)src[i], (unsigned long long)w[i]);
+      for (UINT64 k = 0; k < w[i] / 4; ++k) o += sprintf_s(b + o, sizeof(b) - o, " %g", f[k]); log_line("%s\r\n", b); }
+    D3D12_RANGE wr = { 0, 0 }; rb->Unmap(0, &wr); }
+}
+// dev diag: ONRUSH_WATCH_VA=<hexva>:<row0>:<nrows> (with ONRUSH_UAVDUMP_EVERY): rows of 16 bytes at that VA, GPU copy vs the game's CPU memory
+static void GpuWatchVa(long frame) {
+  static UINT64 s_va = ~0ull; static UINT s_r0 = 0, s_nr = 0;
+  if (s_va == ~0ull) { char b[64] = {}; s_va = 0; if (GetEnvironmentVariableA("ONRUSH_WATCH_VA", b, sizeof(b)) > 0) { unsigned long long v = 0; sscanf_s(b, "%llx:%u:%u", &v, &s_r0, &s_nr); s_va = v; if (s_nr > 32) s_nr = 32; } }
+  if (!s_va || !s_nr || !g_pMainDevice) return;
+  LONG n = g_placedBufCount; if (n > 20000) n = 20000; const PlacedBufInfo* hit = nullptr;
+  for (LONG k = 0; k < n; ++k) { const PlacedBufInfo& q_ = g_placedBufs[k]; if (s_va >= q_.va && s_va < q_.va + q_.size) { hit = &q_; break; } }
+  if (!hit) { log_line("[watchva] f%ld va=%llX not in a placed buffer\r\n", frame, (unsigned long long)s_va); return; }
+  UINT64 off = s_va - hit->va + (UINT64)s_r0 * 16ull, len = (UINT64)s_nr * 16ull; if (off + len > hit->size) return;
+  static ID3D12CommandQueue* q = nullptr; static ID3D12CommandAllocator* ca = nullptr; static ID3D12GraphicsCommandList* cl = nullptr; static ID3D12Fence* fence = nullptr; static ID3D12Resource* rb = nullptr; static UINT64 fv = 0;
+  if (!q) { D3D12_COMMAND_QUEUE_DESC qd = {}; qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT; if (FAILED(g_pMainDevice->CreateCommandQueue(&qd, __uuidof(ID3D12CommandQueue), (void**)&q))) return;
+    g_pMainDevice->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, __uuidof(ID3D12CommandAllocator), (void**)&ca);
+    g_pMainDevice->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, ca, nullptr, __uuidof(ID3D12GraphicsCommandList), (void**)&cl); cl->Close();
+    g_pMainDevice->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), (void**)&fence);
+    D3D12_HEAP_PROPERTIES hp = {}; hp.Type = D3D12_HEAP_TYPE_READBACK; D3D12_RESOURCE_DESC bd = {}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = 512; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (FAILED(g_pMainDevice->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, __uuidof(ID3D12Resource), (void**)&rb))) return; }
+  ca->Reset(); cl->Reset(ca, nullptr); cl->CopyBufferRegion(rb, 0, hit->res, off, len); cl->Close();
+  ID3D12CommandList* lists[] = { cl }; q->ExecuteCommandLists(1, lists); q->Signal(fence, ++fv);
+  HANDLE ev = CreateEventA(nullptr, FALSE, FALSE, nullptr); fence->SetEventOnCompletion(fv, ev); WaitForSingleObject(ev, 3000); CloseHandle(ev);
+  uint8_t* mp = nullptr; D3D12_RANGE rr = { 0, 512 };
+  if (SUCCEEDED(rb->Map(0, &rr, (void**)&mp)) && mp) {
+    for (UINT r = 0; r < s_nr; ++r) { const int* g = (const int*)(mp + r * 16); int c[4] = {}; __try { memcpy(c, (const uint8_t*)hit->cpu + off + r * 16, 16); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+      char b[240]; sprintf_s(b, "[watchva] f%ld up=%d row%u gpu: %g %g %g %g (w=%d) | cpu: %g %g %g %g (w=%d)", frame, (int)hit->upload, s_r0 + r, *(const float*)&g[0], *(const float*)&g[1], *(const float*)&g[2], *(const float*)&g[3], g[3], *(const float*)&c[0], *(const float*)&c[1], *(const float*)&c[2], *(const float*)&c[3], c[3]); log_line("%s\r\n", b); }
+    D3D12_RANGE wr = { 0, 0 }; rb->Unmap(0, &wr); }
+}
 static void GpuScanPlaced() {
   LONG n = g_placedBufCount; if (n > 20000) n = 20000; if (n <= 0 || !g_pMainDevice) return; if (n > 1024) n = 1024;
   D3D12_COMMAND_QUEUE_DESC qd = {}; qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT; ID3D12CommandQueue* q = nullptr;
@@ -12485,6 +12666,7 @@ static DWORD WINAPI HangWatchdogThread(LPVOID) {
 }
 
 #include "photo_capture.h"
+#include "overlay_gpu.inc"   // the overlay card drawn into the back buffer
 static ID3D12Resource* PhotoCurrentBackBuffer() {
   UINT idx = 0; IDXGISwapChain3* sc3 = nullptr;
   if (g_pMainSwapChain && SUCCEEDED(g_pMainSwapChain->QueryInterface(__uuidof(IDXGISwapChain3), (void**)&sc3)) && sc3) { idx = sc3->GetCurrentBackBufferIndex(); sc3->Release(); }
@@ -12521,7 +12703,7 @@ EXTERN_C HRESULT WINAPI OnRushDXGIXPresentArray(
 
   if (frame_count == 1 || frame_count == 15 || frame_count == 30 || frame_count == 60) {
     if (g_desktopHwnd && IsWindow(g_desktopHwnd)) {
-      if (!NoFocusMode()) {
+      if (!NoFocusMode() && !g_showPending) {
         ShowWindow(g_desktopHwnd, SW_SHOW);
         SetWindowPos(g_desktopHwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         SetForegroundWindow(g_desktopHwnd);
@@ -12815,9 +12997,30 @@ EXTERN_C HRESULT WINAPI OnRushDXGIXPresentArray(
         if (s_dlArm) { InterlockedExchange(&g_drawList, 1); s_dlArm = 0; }  // log the draws of the next frame
         { static long s_dlFrame = -2; if (s_dlFrame == -2) { char e[32]; s_dlFrame = GetEnvironmentVariableA("ONRUSH_DL_FRAME", e, sizeof(e)) > 0 ? atol(e) : -1; }
           if (s_dlFrame > 0 && (long)frame_count == s_dlFrame) { s_dlArm = 1; log_line("[burst] auto dl at frame %lu\r\n", (unsigned long)frame_count); } }
-        if (dn && !s_f11prev && s_burstLeft == 0) { s_dlArm = 1; s_burstLeft = 12; log_line("[burst] F11: capturing 12 frames from frame %lu\r\n", (unsigned long)frame_count); }
+        // Unattended tests: ONRUSH_BURST_EVERY=N starts a 12-frame burst every N frames (log lines always; the
+        // backbuffer image only for every ONRUSH_BURST_DUMP_K-th burst, 0 = never).
+        static long s_autoEvery = -2, s_autoK = 0, s_autoIdx = 0; static bool s_burstManual = false, s_burstDump = false;
+        if (s_autoEvery == -2) {
+          char e[32] = {}, k[32] = {};
+          s_autoEvery = GetEnvironmentVariableA("ONRUSH_BURST_EVERY", e, sizeof(e)) > 0 ? atol(e) : -1;
+          s_autoK = GetEnvironmentVariableA("ONRUSH_BURST_DUMP_K", k, sizeof(k)) > 0 ? atol(k) : 0;
+        }
+        if (dn && !s_f11prev && s_burstLeft == 0) { s_dlArm = 1; s_burstLeft = 12; s_burstManual = true; s_burstDump = true; log_line("[burst] F11: capturing 12 frames from frame %lu\r\n", (unsigned long)frame_count); }
+        else if (s_autoEvery > 0 && s_burstLeft == 0 && frame_count > 0 && (frame_count % (unsigned long)s_autoEvery) == 0) {
+          s_burstLeft = 12; s_burstManual = false; ++s_autoIdx; s_burstDump = s_autoK > 0 && (s_autoIdx % s_autoK) == 0;
+          log_line("[burst] auto #%ld from frame %lu (dump=%d, phase rva=0x%llX)\r\n", s_autoIdx, (unsigned long)frame_count, s_burstDump ? 1 : 0, (unsigned long long)CurrentPhaseVtblRva());
+        }
         s_f11prev = dn;
-        if (s_burstLeft > 0) { --s_burstLeft; if (pCurrentBackBuffer) DumpBackBufferDiagnostic(pCurrentBackBuffer, frame_count, "backbuffer"); }
+        if (s_burstLeft > 0) {
+          --s_burstLeft;
+          // Which target the Present blit copies over the backbuffer, frame by frame (alternating flicks after a race).
+          { D3D12_RESOURCE_DESC sd = {}; const bool okd = pSrc && SafeGetResourceDesc(pSrc, &sd);
+            log_line("[burst] frame %lu: lastRT=%p (%llux%u fmt=%d) blit=%s offscreen=%p\r\n", (unsigned long)frame_count, pSrc,
+                     okd ? (unsigned long long)sd.Width : 0ull, okd ? sd.Height : 0u, okd ? (int)sd.Format : 0,
+                     pSourceToBlit ? "yes" : "no", g_pLastOffscreenRenderTarget); }
+          if (s_burstDump && pCurrentBackBuffer) DumpBackBufferDiagnostic(pCurrentBackBuffer, frame_count, "backbuffer");
+          if (s_burstManual && pSourceToBlit && pSourceToBlit != pCurrentBackBuffer) DumpBackBufferDiagnostic(pSourceToBlit, frame_count, "blit_src");
+        }
       }
     }
     // Periodic frame captures (frame_*.bmp, ~8 MB each, stall the GPU): only with the launcher's debug
@@ -12909,6 +13112,20 @@ EXTERN_C HRESULT WINAPI OnRushDXGIXPresentArray(
       if (s_diagProbes && (frame_count == 440 || frame_count == 2400)) TexStatsReport();
       if (s_diagProbes && (frame_count == 440 || frame_count == 1200)) DumpMipList();
       if (frame_count == 20 && InputEnvFlag("ONRUSH_SAMPLER")) CreateThread(nullptr, 0, CpuSamplerThread, nullptr, 0, nullptr);
+      { static long s_ud = -2; if (s_ud == -2) { char ub[16] = {}; s_ud = GetEnvironmentVariableA("ONRUSH_UAVDUMP_EVERY", ub, sizeof(ub)) > 0 ? atol(ub) : 0; }
+        if (s_ud > 0 && frame_count > 0 && (frame_count % s_ud) == 0) { GpuDumpSmallUavs(frame_count); GpuWatchVa(frame_count); }
+        if (g_ccSavedSet && g_pfnLogCbvDump) { g_ccSavedSet = 0; log_line("[cbvdump] (re-read at present f%ld)\r\n", (long)frame_count); g_pfnLogCbvDump(g_ccSaved); } }
+      { static int s_cl = -1; if (s_cl < 0) s_cl = GetEnvironmentVariableA("ONRUSH_LOG_CBLIST", nullptr, 0) > 0 ? 1 : 0;   // dev diag: render callback lists (exe+0x157C3E0 exec, +0x157D418 barrier)
+        if (s_cl && frame_count % 300 == 0) { const uint8_t* b_ = (const uint8_t*)GetModuleHandleW(nullptr); char t_[400]; int o_ = 0;
+          __try { const uint32_t ce = *(const uint32_t*)(b_ + 0x157C3E0), cb = *(const uint32_t*)(b_ + 0x157D418);
+            o_ = sprintf_s(t_, "[cblist] f%ld exec=%d barrier=%d:", (long)frame_count, (int)ce, (int)cb);
+            for (int i_ = -1; i_ < 4 && o_ < 330; ++i_) { const uint64_t* e_ = (const uint64_t*)(b_ + 0x157C3E8 + (intptr_t)i_ * 0x18); o_ += sprintf_s(t_ + o_, sizeof(t_) - o_, " [%d]%llX/%llX", i_, e_[0] ? (unsigned long long)(e_[0] - (uint64_t)b_) : 0ull, (unsigned long long)e_[1]); } }
+          __except (EXCEPTION_EXECUTE_HANDLER) {}
+          log_line("%s\r\n", t_);
+          __try { o_ = sprintf_s(t_, "[cblist] f%ld cloudgen:", (long)frame_count);   // exe+0x157E3E0: GenerateCloudTile shader table, +0x157E440 updater
+            for (int i_ = 0; i_ < 14 && o_ < 360; ++i_) o_ += sprintf_s(t_ + o_, sizeof(t_) - o_, " %llX", (unsigned long long)((const uint64_t*)(b_ + 0x157E3C0))[i_]); }
+          __except (EXCEPTION_EXECUTE_HANDLER) {}
+          log_line("%s\r\n", t_); } }
       if (frame_count == detF - 5) { PsQuerySetup(); TsSetup(); }
       if (frame_count == detF + 10) { PsQueryReport(); TsReport(); }
       if (frame_count == PF(412)) if (InputEnvFlag("ONRUSH_GPU_PROBES")) GpuCbvProbe(); if (frame_count == PF(412)) if (InputEnvFlag("ONRUSH_GPU_PROBES")) GpuGeoProbe(); if (frame_count == PF(413)) if (InputEnvFlag("ONRUSH_GPU_PROBES")) GpuScanPlaced(); if (frame_count == PF(414)) if (InputEnvFlag("ONRUSH_GPU_PROBES")) GpuXProbe(); if (frame_count == PF(415)) if (InputEnvFlag("ONRUSH_GPU_PROBES")) GpuRtProbe();
@@ -13137,6 +13354,7 @@ EXTERN_C HRESULT WINAPI OnRushDXGIXPresentArray(
     // The game asks for FlipRate vblanks (2 = 30 Hz on a 60 Hz TV); pacing follows the in-game
     // "Frame rate limit" / "Vertical sync" rows instead (gfx_options.inc).
     UINT sync = gfxopt::PresentSync(g_desktopHwnd, &Flags);
+    if (pCurrentBackBuffer) ovg::Draw(pCurrentBackBuffer);   // overlay card (overlay_gpu.inc); leaves the buffer in PRESENT
     // The game renders straight into the swap-chain buffer (Durango has no states): make sure the
     // buffer is really in PRESENT state when it is presented.
     if (pCurrentBackBuffer && g_pDirectCommandQueue && InitBlitInfrastructure()) {
@@ -13165,7 +13383,17 @@ EXTERN_C HRESULT WINAPI OnRushDXGIXPresentArray(
         }
       }
     }
+    if (capn::On()) capn::QBeforePresent();
     HRESULT hr = g_pMainSwapChain->Present(sync, Flags);
+    g_firstFrameShown = true;
+    if (g_showPending) {
+      g_showPending = false;
+      ShowWindow(g_desktopHwnd, SW_SHOWNORMAL);
+      SetForegroundWindow(g_desktopHwnd);
+      SetActiveWindow(g_desktopHwnd);
+      SetFocus(g_desktopHwnd);
+      log_line("[window] shown on the first frame\r\n");
+    }
     if (FAILED(hr) && hr != DXGI_STATUS_OCCLUDED) {
       if (g_pMainDevice) {
         HRESULT postReason = g_pMainDevice->GetDeviceRemovedReason();
@@ -13612,20 +13840,71 @@ static void LogFopen(const char *api, const char *path, const char *mode, bool o
   if (n <= 400)
     log_line("[fs] %s('%s', '%s') -> %s\r\n", api, path ? path : "<null>", mode ? mode : "", ok ? "OK" : "FAIL");
 }
+// ---- Mods pack: <exe dir>\mods_build\ (made by scripts/dat_tool.py mod) ----
+// When mods_build\index\dat.ndx exists, the game's "./dat/index/dat.ndx" and any
+// "./dat/<pack>.dat" that also exists in mods_build (e.g. 59_MODS.dat) open from
+// there; every other pack still comes from the original copy via the dat junction.
+static char g_modsDir[MAX_PATH] = {};
+static int g_modsState = -1;  // -1 unknown, 0 off, 1 on
+static bool ModsActive() {
+  if (g_modsState >= 0) return g_modsState == 1;
+  char exe[MAX_PATH] = {};
+  GetModuleFileNameA(nullptr, exe, MAX_PATH);
+  char *slash = strrchr(exe, '\\');
+  if (slash) *slash = 0;
+  sprintf_s(g_modsDir, "%s\\mods_build", exe);
+  char ndx[MAX_PATH];
+  sprintf_s(ndx, "%s\\index\\dat.ndx", g_modsDir);
+  g_modsState = GetFileAttributesA(ndx) != INVALID_FILE_ATTRIBUTES ? 1 : 0;
+  log_line("[mods] %s (%s)\r\n", g_modsState ? "ON" : "off", ndx);
+  return g_modsState == 1;
+}
+// Returns true and fills out when path is a read of a dat file that mods_build overrides.
+static bool ModsRedirect(const char *path, const char *mode, char *out, size_t outSize) {
+  if (!path || !mode || strchr(mode, 'w') || strchr(mode, 'a') || strchr(mode, '+')) return false;
+  const char *p = path;
+  if (p[0] == '.' && (p[1] == '/' || p[1] == '\\')) p += 2;
+  if (_strnicmp(p, "dat", 3) != 0 || (p[3] != '/' && p[3] != '\\')) return false;
+  p += 4;
+  if (!*p || strstr(p, "..") || !ModsActive()) return false;
+  char rel[MAX_PATH];
+  strncpy_s(rel, p, _TRUNCATE);
+  for (char *c = rel; *c; ++c) if (*c == '/') *c = '\\';
+  sprintf_s(out, outSize, "%s\\%s", g_modsDir, rel);
+  return GetFileAttributesA(out) != INVALID_FILE_ATTRIBUTES;
+}
 static FILE *__cdecl HookedFopen(const char *path, const char *mode) {
+  char alt[MAX_PATH];
+  if (ModsRedirect(path, mode, alt, sizeof(alt))) {
+    FILE *f = g_TrueFopen ? g_TrueFopen(alt, mode) : nullptr;
+    log_line("[mods] fopen('%s') -> '%s' %s\r\n", path, alt, f ? "OK" : "FAIL");
+    if (f) return f;
+  }
   FILE *f = g_TrueFopen ? g_TrueFopen(path, mode) : nullptr;
   LogFopen("fopen", path, mode, f != nullptr);
   return f;
 }
 static FILE *__cdecl HookedWfopen(const wchar_t *path, const wchar_t *mode) {
-  FILE *f = g_TrueWfopen ? g_TrueWfopen(path, mode) : nullptr;
   char pa[520] = {}, ma[16] = {};
   if (path) WideCharToMultiByte(CP_ACP, 0, path, -1, pa, sizeof(pa) - 1, nullptr, nullptr);
   if (mode) WideCharToMultiByte(CP_ACP, 0, mode, -1, ma, sizeof(ma) - 1, nullptr, nullptr);
+  char alt[MAX_PATH];
+  if (g_TrueFopen && ModsRedirect(pa, ma, alt, sizeof(alt))) {
+    FILE *f = g_TrueFopen(alt, ma);
+    log_line("[mods] _wfopen('%s') -> '%s' %s\r\n", pa, alt, f ? "OK" : "FAIL");
+    if (f) return f;
+  }
+  FILE *f = g_TrueWfopen ? g_TrueWfopen(path, mode) : nullptr;
   LogFopen("_wfopen", pa, ma, f != nullptr);
   return f;
 }
 static errno_t __cdecl HookedFopenS(FILE **pf, const char *path, const char *mode) {
+  char alt[MAX_PATH];
+  if (g_TrueFopenS && ModsRedirect(path, mode, alt, sizeof(alt))) {
+    errno_t r = g_TrueFopenS(pf, alt, mode);
+    log_line("[mods] fopen_s('%s') -> '%s' %s\r\n", path, alt, r == 0 ? "OK" : "FAIL");
+    if (r == 0) return r;
+  }
   errno_t r = g_TrueFopenS ? g_TrueFopenS(pf, path, mode) : EINVAL;
   LogFopen("fopen_s", path, mode, r == 0);
   return r;

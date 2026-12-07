@@ -14,6 +14,8 @@ static const char kProjectId[] = "6f0b3c1e-5a52-4b8e-9d3a-52524c444c53";
 static ID3D12Device* g_dev = nullptr;
 static NVSDK_NGX_Parameter* g_params = nullptr;
 static NVSDK_NGX_Handle* g_feature = nullptr;
+static NVSDK_NGX_Handle* g_old[8] = {};   // replaced features, released once the GPU is past them
+static int g_oldWait[8] = {};
 static bool g_ok = false;
 static wchar_t g_dllDir[MAX_PATH] = {};
 static const wchar_t* g_paths[1] = { g_dllDir };
@@ -55,7 +57,10 @@ static NVSDK_NGX_PerfQuality_Value ModeFor(float ratio) {
 
 extern "C" __declspec(dllexport) int __cdecl RlDlssCreate(ID3D12GraphicsCommandList* cl, unsigned maxRenderW, unsigned maxRenderH, unsigned displayW, unsigned displayH) {
   if (!g_ok) return 0;
-  if (g_feature) { NVSDK_NGX_D3D12_ReleaseFeature(g_feature); g_feature = nullptr; }
+  if (g_feature) {
+    for (int i = 0; i < 8; ++i) if (!g_old[i]) { g_old[i] = g_feature; g_oldWait[i] = 10; break; }
+    g_feature = nullptr;
+  }
   NVSDK_NGX_DLSS_Create_Params cp = {};
   cp.Feature.InWidth = maxRenderW; cp.Feature.InHeight = maxRenderH;
   cp.Feature.InTargetWidth = displayW; cp.Feature.InTargetHeight = displayH;
@@ -70,6 +75,8 @@ extern "C" __declspec(dllexport) int __cdecl RlDlssCreate(ID3D12GraphicsCommandL
 
 extern "C" __declspec(dllexport) int __cdecl RlDlssEvaluate(ID3D12GraphicsCommandList* cl, const RlDlssEval* e) {
   if (!g_feature || !e) return 0;
+  for (int i = 0; i < 8; ++i)
+    if (g_old[i] && --g_oldWait[i] <= 0) { NVSDK_NGX_D3D12_ReleaseFeature(g_old[i]); g_old[i] = nullptr; }
   NVSDK_NGX_D3D12_DLSS_Eval_Params ep = {};
   ep.Feature.pInColor = e->color; ep.Feature.pInOutput = e->output;
   ep.pInDepth = e->depth; ep.pInMotionVectors = e->motion;
@@ -84,6 +91,7 @@ extern "C" __declspec(dllexport) int __cdecl RlDlssEvaluate(ID3D12GraphicsComman
 }
 
 extern "C" __declspec(dllexport) void __cdecl RlDlssShutdown() {
+  for (NVSDK_NGX_Handle*& o : g_old) if (o) { NVSDK_NGX_D3D12_ReleaseFeature(o); o = nullptr; }
   if (g_feature) { NVSDK_NGX_D3D12_ReleaseFeature(g_feature); g_feature = nullptr; }
   if (g_params) { NVSDK_NGX_D3D12_DestroyParameters(g_params); g_params = nullptr; }
   if (g_dev) { NVSDK_NGX_D3D12_Shutdown1(g_dev); g_dev = nullptr; }

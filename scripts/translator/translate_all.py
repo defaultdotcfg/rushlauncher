@@ -62,10 +62,16 @@ sys.path.insert(0, HERE)
 #     an else (cloud-dome CS 5d28c20a ignored its cloud texture sample); (c) an SGPR that held s_getpc_b64's value stops
 #     counting as a PC once rewritten (the cloud noise CS cf71f0d3 lost its octave counter increment -> noise 1.0
 #     everywhere, no clouds). Together: procedural clouds in the sky.
-TRANSLATOR_REV = 16
+# 17: image_load_mip read mip 0 instead of the mip level given in the address registers. The two-pass blurs (56 CS) work on the
+#     mips of two textures: the vertical pass read the never-written mip 0 of the second one and stored black in mips 2-5 of the
+#     960x540 scene pyramid, so the bloom lost its wide levels. The UI backdrop samples mip 3 of that same pyramid
+#     (Tx_sp0[25] is the pyramid, not the 1-mip 1920x1080 target as noted in 6): the blur patches of rev 6 are gone.
+# 18: VOP3 neg/abs on bitwise ops flip/clear the sign bit (100% rush aura shot up in a column above the car:
+#    its drag was an integer negation); VOP3b carry ops have no abs field.
+TRANSLATOR_REV = 18
 RETRANSLATE = {2: ('vs', 'tess'), 3: ('vs', 'ps', 'cs'), 4: ('vs', 'ps', 'cs'), 5: ('vs',), 6: ('ps',), 7: ('ps',), 8: (), 9: ('cs',), 10: ('ps', 'cs'),
                11: ('vs', 'ps', 'cs'), 12: ('vs', 'ps', 'cs'), 13: ('vs', 'ps', 'cs'), 14: ('vs', 'ps', 'cs', 'tess'),
-               15: ('cs',), 16: ('cs',)}
+               15: ('cs',), 16: ('cs',), 17: ('ps', 'cs'), 18: ('ps', 'cs')}
 
 
 def say(*a):

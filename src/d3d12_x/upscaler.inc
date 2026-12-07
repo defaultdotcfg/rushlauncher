@@ -308,8 +308,22 @@ struct Gpu {
   UINT frames = 0;
   int lastMode = 0;
   LONG lastFrame = -100;   // render frame of the previous upscaler dispatch
+  struct Old { ID3D12Resource* res; ffxContext fsr; LONG frame; } old[16] = {};   // replaced, released once the GPU is past them
 };
 static Gpu g;
+
+static void Retire(ID3D12Resource* res, ffxContext fsr) {
+  for (Gpu::Old& o : g.old)
+    if (!o.res && !o.fsr) { o.res = res; o.fsr = fsr; o.frame = (LONG)g_rtLogFrame; return; }
+}
+static void ReleaseRetired() {
+  for (Gpu::Old& o : g.old) {
+    if ((!o.res && !o.fsr) || (LONG)g_rtLogFrame - o.frame < 10) continue;
+    if (o.res) o.res->Release();
+    if (o.fsr) c.ffx.DestroyContext(&o.fsr, nullptr);
+    o = {};
+  }
+}
 
 static bool InitStatic() {
   if (g.tried) return g.ok;
@@ -347,15 +361,15 @@ static ID3D12Resource* MakeTex(UINT w, UINT h, DXGI_FORMAT f, D3D12_RESOURCE_STA
 }
 
 static bool EnsureTextures(UINT rw, UINT rh, UINT dw, UINT dh) {
-  if (g.mv && (g.mvW != rw || g.mvH != rh)) { g.mv->Release(); g.mv = nullptr; }
+  if (g.mv && (g.mvW != rw || g.mvH != rh)) { Retire(g.mv, nullptr); g.mv = nullptr; }
   if (!g.mv) { g.mv = MakeTex(rw, rh, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS); g.mvW = rw; g.mvH = rh; }
-  if (g.out && (g.outW != dw || g.outH != dh)) { g.out->Release(); g.out = nullptr; }
+  if (g.out && (g.outW != dw || g.outH != dh)) { Retire(g.out, nullptr); g.out = nullptr; }
   if (!g.out) { g.out = MakeTex(dw, dh, DXGI_FORMAT_R11G11B10_FLOAT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS); g.outW = dw; g.outH = dh; }
   return g.mv && g.out;
 }
 
 static bool EnsureFsr(UINT dw, UINT dh) {
-  if (g.fsr && (g.fsrW != dw || g.fsrH != dh)) { c.ffx.DestroyContext(&g.fsr, nullptr); g.fsr = nullptr; }
+  if (g.fsr && (g.fsrW != dw || g.fsrH != dh)) { Retire(nullptr, g.fsr); g.fsr = nullptr; }
   if (g.fsr) return true;
   ffxCreateBackendDX12Desc be = {};
   be.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12; be.device = Dev();
@@ -405,6 +419,7 @@ static void RestoreGameState(BridgeCommandList* self) {
 
 static bool Run(BridgeCommandList* self, int mode) {
   if (!InitStatic()) return false;
+  ReleaseRetired();
   const UINT64 tab = t_ctab[kTabParam];
   if (!tab || t_cKind[kTabParam] != 1) return false;
   DescInfo dDepth = {}, dColour = {}, dMotion = {};
@@ -479,7 +494,8 @@ static bool Run(BridgeCommandList* self, int mode) {
     dd.motionVectorScale = { (float)rw, (float)rhh };
     dd.renderSize = { rw, rhh };
     dd.upscaleSize = { dw, dh };
-    dd.enableSharpening = true; dd.sharpness = 0.3f;
+    const LONG sharp = gfxopt::g_fsrSharp;   // GRAPHICS > FSR SHARPNESS, percent
+    dd.enableSharpening = sharp > 0; dd.sharpness = sharp / 100.0f;
     dd.frameTimeDelta = dt;
     dd.preExposure = 1.0f;
     dd.reset = reset;
@@ -619,6 +635,8 @@ static bool Upscaler_OnDispatch(BridgeCommandList* self, UINT gx, UINT gy, UINT 
   LONG bc = BcBegin(self, 'D', gx, gy, gz);
   self->m_pRealCmdList->Dispatch(gx, gy, gz);
   BcEnd(self, bc);
+  if (capn::On()) capn::Begin(self->m_pRealCmdList, "Port: upscaler (DLSS/FSR)");
   ups::Run(self, mode);
+  if (capn::On()) self->m_pRealCmdList->EndEvent();
   return true;
 }

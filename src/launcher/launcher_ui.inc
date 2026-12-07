@@ -624,6 +624,7 @@ static void DrawRailGameStatus(Gdiplus::Graphics &g)
 #include "profiles_ui.inc"
 #include "photos_ui.inc"
 #include "controls_ui.inc"
+#include "online_ui.inc"
 
 // Background of the content column (Jogar, Configurações, Perfis): the launcher's own colours, a soft vertical
 // gradient from the card colour to the main background.
@@ -643,12 +644,13 @@ static void DrawHero(HDC hdc)
     Gdiplus::SolidBrush bg(GPC(COLOR_BG_MAIN));
     g.FillRectangle(&bg, 0, 0, UI_HERO_W, UI_H);
     // Playlist, Fotos and Controles cover the column completely: skip the backdrop there.
-    if (g_tab != 1 && g_tab != 4 && g_tab != 5) DrawBackdrop(g);
+    if (g_tab != 1 && g_tab != 4 && g_tab != 5 && g_tab != 6) DrawBackdrop(g);
     Gdiplus::SolidBrush railBase(GPC(COLOR_BG_MAIN));
     g.FillRectangle(&railBase, 0, 0, 216, UI_H);
     if (g_tab == 1) { PlDrawHero(g); return; }
     if (g_tab == 4) { PhDrawHero(g); DrawRailBrand(g); return; }
     if (g_tab == 5) { KbDrawHero(g); DrawRailBrand(g); return; }
+    if (g_tab == 6) { OnDrawHero(g); DrawRailBrand(g); return; }
     if (g_showLog)
     {   // the log fills the content column only; the rail (logo, tabs, status) stays as it is
         Gdiplus::SolidBrush dim(GPC(COLOR_BG_LOG));
@@ -695,6 +697,9 @@ static void DrawPanel(HDC hdc)
             TextOutW(hdc, UI_PANEL_X + 22, 172, line, (int)wcslen(line));
             swprintf_s(line, L"%ls: %ls", T(S_HOME_PLAYTIME), ProfFmtPlay(secs).c_str());
             TextOutW(hdc, UI_PANEL_X + 22, 198, line, (int)wcslen(line));
+            std::wstring room = OnHomeLine();
+            SetTextColor(hdc, g_pal.accentText);
+            TextOutW(hdc, UI_PANEL_X + 22, 222, room.c_str(), (int)room.size());
             SetTextColor(hdc, COLOR_TEXT_MUTED);
         }
         // game folder (was the "Instalação" tab): "…" picks the copy and, when it is not final, the patch
@@ -710,6 +715,7 @@ static void DrawPanel(HDC hdc)
     if (g_tab == 3) { ProfDrawPanel(hdc); return; }
     if (g_tab == 4) { PhDrawPanel(hdc); return; }
     if (g_tab == 5) { KbDrawPanel(hdc); return; }
+    if (g_tab == 6) { OnDrawPanel(hdc); return; }
 
     SelectObject(hdc, g_hFontPlay);
     SetTextColor(hdc, COLOR_TEXT_PRIMARY);
@@ -740,7 +746,7 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT *di)
     bool disabled = (di->itemState & ODS_DISABLED) != 0;
     wchar_t text[128] = {};
     GetWindowTextW(di->hwndItem, text, 128);
-    bool isNav = id == ID_TAB_HOME || id == ID_TAB_SETTINGS || id == ID_TAB_PLAYLIST || id == ID_TAB_SETUP || id == ID_TAB_PHOTOS || id == ID_TAB_CONTROLS;
+    bool isNav = id == ID_TAB_HOME || id == ID_TAB_SETTINGS || id == ID_TAB_PLAYLIST || id == ID_TAB_SETUP || id == ID_TAB_PHOTOS || id == ID_TAB_CONTROLS || id == ID_TAB_ONLINE;
     HBRUSH ownerBg = isNav ? CreateSolidBrush(COLOR_BG_MAIN) : g_hBrushCard;
     FillRect(hdc, &r, ownerBg);
     if (isNav) DeleteObject(ownerBg);
@@ -750,7 +756,7 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT *di)
     {
         bool active = (id == ID_TAB_HOME && g_tab == 0) || (id == ID_TAB_PLAYLIST && g_tab == 1) ||
                       (id == ID_TAB_SETTINGS && g_tab == 2) || (id == ID_TAB_SETUP && g_tab == 3) || (id == ID_TAB_PHOTOS && g_tab == 4) ||
-                      (id == ID_TAB_CONTROLS && g_tab == 5);
+                      (id == ID_TAB_CONTROLS && g_tab == 5) || (id == ID_TAB_ONLINE && g_tab == 6);
         FillRound(hdc, r, 8, active ? g_pal.navActive : COLOR_BG_MAIN, active ? COLOR_BORDER : COLOR_BG_MAIN);
         SelectObject(hdc, active ? g_hFontUIBold : g_hFontUI);
         SetTextColor(hdc, active ? COLOR_TEXT_PRIMARY : COLOR_TEXT_MUTED);
@@ -763,12 +769,12 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT *di)
         }
         return;
     }
-    bool isToggle = (id == ID_PL_ENABLE || id == ID_PL_SHUFFLE || id == ID_VSYNC_CHK || id == ID_DISCORD_CHK || id == ID_D3DDEBUG_CHK || id == ID_VERBOSE_CHK || id == ID_GFXDIAG_CHK || id == ID_SKIPINTRO_CHK || id == ID_BTN_ADVANCED || id == ID_PROF_UNLOCK || id == ID_PROF_UNLOCKALL || id == ID_PROF_LIVERIES || id == ID_MINIMIZE_CHK);
+    bool isToggle = (id == ID_PL_ENABLE || id == ID_PL_SHUFFLE || id == ID_PL_CARDS || id == ID_VSYNC_CHK || id == ID_DISCORD_CHK || id == ID_D3DDEBUG_CHK || id == ID_VERBOSE_CHK || id == ID_GFXDIAG_CHK || id == ID_SKIPINTRO_CHK || id == ID_BTN_ADVANCED || id == ID_PROF_UNLOCK || id == ID_PROF_UNLOCKALL || id == ID_PROF_LIVERIES || id == ID_PROF_ECONOMY || id == ID_MINIMIZE_CHK);
     if (isToggle)
     {
-        bool on = id == ID_PL_ENABLE ? g_config.musicEnabled != 0 : id == ID_PL_SHUFFLE ? g_config.musicShuffle != 0 :
+        bool on = id == ID_PL_ENABLE ? g_config.musicEnabled != 0 : id == ID_PL_SHUFFLE ? g_config.musicShuffle != 0 : id == ID_PL_CARDS ? g_config.overlayCards != 0 :
                   id == ID_VSYNC_CHK ? g_vsyncOn : id == ID_DISCORD_CHK ? g_discordOn : id == ID_D3DDEBUG_CHK ? g_d3dDebugOn :
-                  id == ID_VERBOSE_CHK ? g_verboseOn : id == ID_GFXDIAG_CHK ? g_gfxDiagOn : id == ID_SKIPINTRO_CHK ? g_skipIntroOn : id == ID_MINIMIZE_CHK ? g_minimizeOn : (id == ID_PROF_UNLOCK || id == ID_PROF_UNLOCKALL || id == ID_PROF_LIVERIES) ? ProfUnlockSwitchOn(id) : g_showAdvanced;
+                  id == ID_VERBOSE_CHK ? g_verboseOn : id == ID_GFXDIAG_CHK ? g_gfxDiagOn : id == ID_SKIPINTRO_CHK ? g_skipIntroOn : id == ID_MINIMIZE_CHK ? g_minimizeOn : (id == ID_PROF_UNLOCK || id == ID_PROF_UNLOCKALL || id == ID_PROF_LIVERIES || id == ID_PROF_ECONOMY) ? ProfUnlockSwitchOn(id) : g_showAdvanced;
         if (id == ID_BTN_ADVANCED)
         {   // disclosure row
             SelectObject(hdc, g_hFontUI);
@@ -823,7 +829,7 @@ static void DrawComboItem(const DRAWITEMSTRUCT *di)
     HBRUSH b = CreateSolidBrush(sel ? g_pal.comboSel : COLOR_BG_INPUT);
     FillRect(di->hDC, &di->rcItem, b); DeleteObject(b);
     SetBkMode(di->hDC, TRANSPARENT);
-    SetTextColor(di->hDC, sel ? g_pal.accentText : COLOR_TEXT_PRIMARY);
+    SetTextColor(di->hDC, sel ? g_pal.accentText : (di->itemState & ODS_DISABLED) ? COLOR_TEXT_MUTED : COLOR_TEXT_PRIMARY);
     SelectObject(di->hDC, g_hFontUI);
     RECT r = di->rcItem; r.left += 10;
     DrawTextW(di->hDC, text, -1, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -991,6 +997,7 @@ static void ApplyUiLanguage(HWND hwnd)
     if (g_hProfList) ProfApplyLanguage();
     if (g_hPhList) PhApplyLanguage();
     if (g_hKbList) KbApplyLanguage();
+    if (g_hOnList) OnApplyLanguage();
     InvalidateRect(hwnd, nullptr, TRUE);
 }
 
@@ -1046,13 +1053,14 @@ static void ApplyTheme(HWND hwnd, bool dark)
     CreateThemeBrushes();
     BOOL d = dark ? TRUE : FALSE;
     DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &d, sizeof(d));
-    HWND combos[] = { g_hUiLangCombo, g_hResCombo, g_hModeCombo, g_hAspectCombo, g_hTextLangCombo, g_hVoiceLangCombo, g_hPhotoFmtCombo, g_hThemeCombo, g_hPlCombo, g_hKbIcons };
+    HWND combos[] = { g_hUiLangCombo, g_hResCombo, g_hModeCombo, g_hAspectCombo, g_hTextLangCombo, g_hVoiceLangCombo, g_hPhotoFmtCombo, g_hThemeCombo, g_hPlCombo, g_hKbIcons, g_hKbPadMode, g_hKbHaptic };
     for (HWND c : combos) if (c) SetWindowTheme(c, dark ? L"DarkMode_CFD" : L"CFD", nullptr);
     GfxApplyTheme(dark);
     HWND lists[] = { g_hLogEdit, g_hProfList, g_hPhList, g_hKbList, g_hPlList };
     for (HWND l : lists) if (l) SetWindowTheme(l, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
     PhApplyThemeColors();
     KbApplyThemeColors();
+    OnApplyThemeColors();
     RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
 }
 
@@ -1060,6 +1068,8 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
 {
     if (msg == WM_NOTIFY && PhHandleNotify(hwnd, (NMHDR *)lParam)) return 0;
     if (msg == WM_NOTIFY && KbHandleNotify(hwnd, (NMHDR *)lParam)) return 0;
+    if (msg == WM_NOTIFY && OnHandleNotify(hwnd, (NMHDR *)lParam)) return 0;
+    if (msg == WM_LAN_ROOMS) { OnRoomsFound(hwnd, (std::vector<LanRoom> *)lParam); return 0; }
     if (g_hTabSettings) { LRESULT plr = 0; if (PlHandleMessage(hwnd, msg, wParam, lParam, &plr)) return plr; }
     switch (msg)
     {
@@ -1147,6 +1157,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         ProfCreateControls(hwnd);
         PhCreateControls(hwnd);
         KbCreateControls(hwnd);
+        OnCreateControls(hwnd);
         GfxCreateControls(hwnd);
 
         EnumChildWindows(hwnd, [](HWND h, LPARAM) -> BOOL {
@@ -1374,7 +1385,9 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             g_config.musicShuffle = GetPrivateProfileIntW(L"Music", L"Shuffle", g_config.musicShuffle, ini);
             PlSelect(PlFindName(g_config.musicPlaylist));
             if (g_hPlEnable) InvalidateRect(g_hPlEnable, nullptr, TRUE);
+            g_config.overlayCards = GetPrivateProfileIntW(L"Overlay", L"Enabled", g_config.overlayCards, ini);
             if (g_hPlShuffle) InvalidateRect(g_hPlShuffle, nullptr, TRUE);
+            if (g_hPlCards) InvalidateRect(g_hPlCards, nullptr, TRUE);
             InvalidateRect(hwnd, nullptr, FALSE);
         }
         if (g_minimizedForGame && switchTo.empty())
@@ -1427,12 +1440,14 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             {
                 ReadUiIntoConfig();
                 if (id == ID_GFX_COMBO0 + GR_PRESET) { GfxDetailsFromPreset(&g_config); GfxFill(true); }   // rows follow the preset
+                GfxEnableRows();
                 SaveIni();
             }
             return 0;
         }
         if (PhHandleCommand(hwnd, id, code)) return 0;
         if (KbHandleCommand(hwnd, id, code)) return 0;
+        if (OnHandleCommand(hwnd, id, code)) return 0;
         switch (id)
         {
         case ID_BTN_LAUNCH:
@@ -1443,6 +1458,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             }
             ReadUiIntoConfig();
             SaveIni();
+            if (!OnReadyToPlay(hwnd)) return 0;
             if (!GameDirIsReady(g_gameDirShown))
             {
                 // the configured folder may be the player's copy itself: offer to set it up first

@@ -21,6 +21,7 @@ void log_line(const char* format, ...);
 bool IsKnownReturnedResource(void* ptr);
 bool IsStagingBuffer(ID3D12Resource* pRes);
 bool IsUploadResource(ID3D12Resource* pRes);
+bool IsReadbackResource(ID3D12Resource* pRes);
 ID3D12Resource* LookupRtvResource(SIZE_T ptr);
 bool LookupDsvKnown(SIZE_T ptr);
 int LookupSigKind(void* sig);
@@ -50,6 +51,8 @@ struct BridgeCommandList
     ID3D12CommandAllocator* m_pAllocator;
     ID3D12Resource* m_pActiveRenderTarget;
     void* m_stateMap;                       // ListStateMap* (per-list resource state tracking)
+    // frame capture names (capture_names.h)
+    int m_capRegion; void* m_capPso; ID3D12Resource* m_capRt; UINT m_capRtN; bool m_capDepth;
 };
 
 static_assert(offsetof(BridgeCommandList, lpVtbl) == 0x00, "BridgeCommandList lpVtbl offset mismatch");
@@ -59,6 +62,8 @@ static_assert(offsetof(BridgeCommandList, pEndState) == 0x50, "BridgeCommandList
 
 static inline void ListStatesClear(BridgeCommandList* l);
 static void BcOnReset(void* list);
+static inline bool SafeGetResourceDesc(ID3D12Resource* pRes, D3D12_RESOURCE_DESC* pDesc);
+#include "capture_names.h"
 
 static inline ID3D12CommandList* UnwrapCommandList(void* pCmdList)
 {
@@ -192,6 +197,9 @@ static volatile LONG g_pshN = 0, g_pshForce = 0;   // F9 (ONRUSH_RT_KEY): re-arm
 static thread_local UINT t_rc0[8] = {};
 static uint64_t BcPsoHash(void* pso); static uint64_t BcVsHash(void* pso);
 static void DbgPsoDraw(const char* kind, UINT cnt, UINT inst) {
+    { static const bool s_pf = GetEnvironmentVariableA("ONRUSH_LOG_PS_FIRST", nullptr, 0) > 0;   // dev diag: first draw of each PSO ([psfirst])
+      if (s_pf && t_lastPso) { static void* s_h[8192]; static volatile LONG s_n = 0; bool seen = false; LONG n_ = s_n; for (LONG q = 0; q < n_ && q < 8192; ++q) if (s_h[q] == t_lastPso) { seen = true; break; }
+        if (!seen) { LONG id_ = InterlockedIncrement(&s_n) - 1; if (id_ < 8192) { s_h[id_] = t_lastPso; extern volatile LONG g_rtLogFrame; char b_[160]; sprintf_s(b_, "[psfirst] f=%ld vs=%016llx ps=%016llx cnt=%u inst=%u", (long)g_rtLogFrame, (unsigned long long)BcVsHash(t_lastPso), (unsigned long long)BcPsoHash(t_lastPso), cnt, inst); log_line("%s\r\n", b_); } } } }
     // ONRUSH_LOG_DRAWCNT=n1,n2,...: log VS/PS/depth state of every draw with one of these vertex/index counts
     // (from ONRUSH_PSHASH_FRAME on, 64 lines): finds the depth prepass that pairs with a G-buffer draw.
     { static UINT s_dc[8] = {}; static int s_dcN = -1;
@@ -256,11 +264,12 @@ static thread_local D3D12_RECT t_sc0 = {};
 // F11 (burst capture) also logs every draw of the next frame as [dl] (VS/PS hashes, counts, viewport): find the draw behind an artifact.
 static volatile LONG g_drawList = 0;
 static void (*g_pfnLogCbvDump)(const D3D12_GPU_VIRTUAL_ADDRESS* cbv) = nullptr;   // set by the bridge: prints the root CBV contents
+static D3D12_GPU_VIRTUAL_ADDRESS g_ccSaved[16]; static volatile LONG g_ccSavedSet = 0;   // dev diag: ONRUSH_CBV_CS root CBVs re-read at the next present
 static void DrawListLog(const char* kind, UINT cnt, UINT inst) {
     // ONRUSH_CBV_PS=<ps hash, hex>: print the root CBV contents of the first draws that use that pixel shader ([cbvdump])
     static unsigned long long s_cbvPs = (unsigned long long)-1; static volatile LONG s_cbvN = 0;
     if (s_cbvPs == (unsigned long long)-1) { char e[40]; s_cbvPs = GetEnvironmentVariableA("ONRUSH_CBV_PS", e, sizeof(e)) > 0 ? _strtoui64(e, nullptr, 16) : 0; }
-    if (s_cbvPs && t_lastPso && g_pfnLogCbvDump && (unsigned long long)BcPsoHash(t_lastPso) == s_cbvPs && InterlockedIncrement(&s_cbvN) <= 3) g_pfnLogCbvDump(t_rootCbv);
+    if (s_cbvPs && t_lastPso && g_pfnLogCbvDump && (unsigned long long)BcPsoHash(t_lastPso) == s_cbvPs) { static LONG s_every = -1; if (s_every < 0) { char e2[16] = {}; s_every = GetEnvironmentVariableA("ONRUSH_CBV_EVERY", e2, sizeof(e2)) > 0 ? atol(e2) : 0; } LONG k = InterlockedIncrement(&s_cbvN); if (k <= 3 || (s_every > 0 && k % s_every == 0)) g_pfnLogCbvDump(t_rootCbv); }
     static const bool s_panel = GetEnvironmentVariableA("ONRUSH_LOG_PANEL", nullptr, 0) > 0; static volatile LONG s_panelN = 0;
     const bool panelVp = s_panel && t_lastPso && t_vp0.TopLeftX < 1536 && t_vp0.Height <= 768 && ((t_vp0.Width == 768 && t_vp0.Height == 384) || (t_vp0.Width == 384 && t_vp0.Height == 768) || (t_vp0.Width == 768 && t_vp0.Height == 768) || (t_vp0.Width == 384 && t_vp0.Height == 384) || (t_vp0.Width == 1536 && t_vp0.Height == 768)) && InterlockedIncrement(&s_panelN) <= 600;
     if ((!g_drawList && !panelVp) || !t_lastPso) return;
@@ -338,6 +347,7 @@ static HRESULT STDMETHODCALLTYPE BridgeCmdList_Close(BridgeCommandList* self)
 {
     if (!self || !self->m_pRealCmdList) return E_POINTER;
     Diag_BeforeRtChange(self);
+    capn::CloseRegion(self);
     HRESULT hr = self->m_pRealCmdList->Close();
     if (SUCCEEDED(hr)) {
         self->m_isClosed = true;
@@ -362,6 +372,7 @@ static HRESULT STDMETHODCALLTYPE BridgeCmdList_Reset(
     ID3D12PipelineState* pInitialState)
 {
     if (!self || !self->m_pRealCmdList) return E_POINTER;
+    capn::QBeforeReset(self->m_pRealCmdList);
     HRESULT hr = self->m_pRealCmdList->Reset(pAllocator, pInitialState);
     if (SUCCEEDED(hr)) {
         self->m_isClosed = false;
@@ -369,6 +380,7 @@ static HRESULT STDMETHODCALLTYPE BridgeCmdList_Reset(
     }
     ListStatesClear(self);
     BcOnReset(self);
+    capn::OnReset(self);
     self->pCurrent = (void*)(uintptr_t)1;
     self->pEndDraw = nullptr;
     self->pEndState = nullptr;
@@ -478,6 +490,7 @@ static void STDMETHODCALLTYPE BridgeCmdList_DrawInstanced(
         if (self->m_pActiveRenderTarget) {
             RecordLastRenderedTarget(self->m_pActiveRenderTarget);
         }
+        capn::OnDraw(self, t_lastPso, t_vp0);
         PsQueryScope psq(self, 'D', VertexCountPerInstance);
         LONG bc = BcBegin(self, 'd', VertexCountPerInstance, InstanceCount, StartVertexLocation);
         self->m_pRealCmdList->DrawInstanced(
@@ -517,6 +530,7 @@ static void STDMETHODCALLTYPE BridgeCmdList_DrawIndexedInstanced(
         if (self->m_pActiveRenderTarget) {
             RecordLastRenderedTarget(self->m_pActiveRenderTarget);
         }
+        capn::OnDraw(self, t_lastPso, t_vp0);
         PsQueryScope psq(self, 'I', IndexCountPerInstance);
         LONG bc = BcBegin(self, 'i', IndexCountPerInstance, InstanceCount, StartIndexLocation);
         self->m_pRealCmdList->DrawIndexedInstanced(
@@ -547,7 +561,7 @@ static void LogUavBuffersAtDispatch() {
             DescInfo di; if (!DescTrack_Get(cpuBase + (SIZE_T)k * inc, &di) || !di.res) continue;
             D3D12_RESOURCE_DESC rd = {}; bool ok = false; __try { rd = di.res->GetDesc(); ok = true; } __except (EXCEPTION_EXECUTE_HANDLER) {}
             if (ok && rd.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER)
-                log_line("[uavbuf] pso=%p param=%d slot=%u %s res=%p w=%llu\r\n", t_lastPso, p, k, di.kind == 2 ? "UAV" : di.kind == 1 ? "SRV" : "CBV", (void*)di.res, (unsigned long long)rd.Width);
+                log_line("[uavbuf] cs=%016llx param=%d slot=%u %s res=%p w=%llu\r\n", (unsigned long long)BcPsoHash(t_lastPso), p, k, di.kind == 2 ? "UAV" : di.kind == 1 ? "SRV" : "CBV", (void*)di.res, (unsigned long long)rd.Width);
         }
     }
 }
@@ -555,7 +569,7 @@ static void FindDescIn(const UINT64* tabs, const char* where) {
     static int s_w = -2, s_h = 0, s_f = 0, s_k = 2; static volatile LONG s_n = 0;
     if (s_w == -2) { char sb[48] = {}; s_w = -1; if (GetEnvironmentVariableA("ONRUSH_FIND_UAV", sb, sizeof(sb)) > 0) sscanf_s(sb, "%dx%d:%d:%d", &s_w, &s_h, &s_f, &s_k); }
     if (s_w < 0) return;
-    { static void* s_seen[512]; static volatile LONG s_ns = 0; LONG n_ = s_ns; for (LONG q = 0; q < n_ && q < 512; ++q) if (s_seen[q] == t_lastPso) return; LONG id_ = InterlockedIncrement(&s_ns) - 1; if (id_ < 512) s_seen[id_] = t_lastPso; else return; }
+    { static void* s_seen[8192]; static volatile LONG s_ns = 0; LONG n_ = s_ns; for (LONG q = 0; q < n_ && q < 8192; ++q) if (s_seen[q] == t_lastPso) return; LONG id_ = InterlockedIncrement(&s_ns) - 1; if (id_ < 8192) s_seen[id_] = t_lastPso; else return; }
     for (int p = 0; p < 16; ++p) {
         UINT64 gpu = tabs[p]; if (!gpu) continue;
         SIZE_T cpuBase = 0; UINT inc = 0, left = 0;
@@ -563,11 +577,11 @@ static void FindDescIn(const UINT64* tabs, const char* where) {
         for (auto &h : g_descHeaps) if (h.gpu && gpu >= h.gpu && gpu < h.gpu + (UINT64)h.num * h.inc) { cpuBase = h.cpu + (SIZE_T)(gpu - h.gpu); inc = h.inc; left = (UINT)((h.gpu + (UINT64)h.num * h.inc - gpu) / h.inc); break; }
         ReleaseSRWLockShared(&g_descLock);
         if (!cpuBase) continue;
-        for (UINT k = 0; k < left && k < 96; ++k) {
+        for (UINT k = 0; k < left && k < 1024; ++k) {
             DescInfo di; if (!DescTrack_Get(cpuBase + (SIZE_T)k * inc, &di) || (int)di.kind != s_k || !di.res) continue;
             D3D12_RESOURCE_DESC rd = {}; bool ok = false; __try { rd = di.res->GetDesc(); ok = true; } __except (EXCEPTION_EXECUTE_HANDLER) {}
-            if (ok && (int)rd.Width == s_w && (int)rd.Height == s_h && (s_f == 0 || (int)rd.Format == s_f))
-                log_line("[uavfind] %s pso=%p param=%d slot=%u res=%p\n", where, t_lastPso, p, k, (void*)di.res);
+            if (ok && (int)rd.Width == s_w && (s_h == 0 || (int)rd.Height == s_h) && (s_f == 0 || (int)rd.Format == s_f))
+                log_line("[uavfind] %s pso=%p h=%016llx param=%d slot=%u res=%p %llux%u d=%u fmt=%d\n", where, t_lastPso, t_lastPso ? (unsigned long long)BcPsoHash(t_lastPso) : 0ull, p, k, (void*)di.res, (unsigned long long)rd.Width, rd.Height, (unsigned)rd.DepthOrArraySize, (int)rd.Format);
         }
     }
 }
@@ -765,6 +779,25 @@ static void STDMETHODCALLTYPE BridgeCmdList_Dispatch(
 {
     CMD_STAT(STAT_DISPATCH);
     if (g_drawList && t_lastPso) { char b[160]; sprintf_s(b, "[dl] dispatch cs=%016llx groups=%u,%u,%u\r\n", (unsigned long long)BcPsoHash(t_lastPso), ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ); log_line("%s", b); }
+    { static unsigned long long s_cc = (unsigned long long)-1; static volatile LONG s_ccn = 0;   // ONRUSH_CBV_CS=<hash>: root CBVs of that CS (every ONRUSH_CBV_EVERY dispatches)
+      if (s_cc == (unsigned long long)-1) { char e[40]; s_cc = GetEnvironmentVariableA("ONRUSH_CBV_CS", e, sizeof(e)) > 0 ? _strtoui64(e, nullptr, 16) : 0; }
+      if (s_cc && t_lastPso && g_pfnLogCbvDump && (unsigned long long)BcPsoHash(t_lastPso) == s_cc) { static LONG s_every = -1; if (s_every < 0) { char e2[16] = {}; s_every = GetEnvironmentVariableA("ONRUSH_CBV_EVERY", e2, sizeof(e2)) > 0 ? atol(e2) : 0; } LONG k = InterlockedIncrement(&s_ccn); if (k <= 2 || (s_every > 0 && k % s_every == 0)) { g_pfnLogCbvDump(t_ccbv); memcpy((void*)g_ccSaved, t_ccbv, sizeof(g_ccSaved)); g_ccSavedSet = 1; } } }
+    { static unsigned long long s_rv = (unsigned long long)-1; static volatile LONG s_rvn = 0;   // ONRUSH_ROOTVA_CS=<hash>: root views of that CS
+      if (s_rv == (unsigned long long)-1) { char e[40]; s_rv = GetEnvironmentVariableA("ONRUSH_ROOTVA_CS", e, sizeof(e)) > 0 ? _strtoui64(e, nullptr, 16) : 0; }
+      if (s_rv && t_lastPso && (unsigned long long)BcPsoHash(t_lastPso) == s_rv && InterlockedIncrement(&s_rvn) <= 4) { extern void RsLayoutLog(void*); RsLayoutLog((void*)t_csRs); AcquireSRWLockShared(&g_descLock); for (auto &h : g_descHeaps) log_line("[rootva] heap cpu=%llX gpu=%llX num=%u inc=%u\r\n", (unsigned long long)h.cpu, (unsigned long long)h.gpu, h.num, h.inc); ReleaseSRWLockShared(&g_descLock); }
+      if (s_rv && t_lastPso && (unsigned long long)BcPsoHash(t_lastPso) == s_rv && s_rvn <= 4)
+        for (int p = 0; p < 16; ++p) if (t_cKind[p]) {
+            log_line("[rootva] p%d kind=%u va=%llX tab=%llX\r\n", p, (unsigned)t_cKind[p], (unsigned long long)t_cVa[p], (unsigned long long)t_ctab[p]);
+            if (t_cKind[p] != 1) continue;
+            UINT64 gpu = t_ctab[p]; if (!gpu) continue; SIZE_T cpuBase = 0; UINT inc = 0, left = 0;
+            AcquireSRWLockShared(&g_descLock);
+            for (auto &h : g_descHeaps) if (h.gpu && gpu >= h.gpu && gpu < h.gpu + (UINT64)h.num * h.inc) { cpuBase = h.cpu + (SIZE_T)(gpu - h.gpu); inc = h.inc; left = (UINT)((h.gpu + (UINT64)h.num * h.inc - gpu) / h.inc); break; }
+            ReleaseSRWLockShared(&g_descLock); log_line("[rootva]   p%d cpuBase=%llX left=%u inc=%u\r\n", p, (unsigned long long)cpuBase, left, inc);
+            for (UINT k = 0; cpuBase && k < left && k < 96; ++k) {
+                DescInfo di; bool tr = DescTrack_Get(cpuBase + (SIZE_T)k * inc, &di); uint32_t w[4] = {}; __try { memcpy(w, (const void*)(cpuBase + (SIZE_T)k * inc), 16); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+                D3D12_RESOURCE_DESC rd = {}; if (tr && di.res) { __try { rd = di.res->GetDesc(); } __except (EXCEPTION_EXECUTE_HANDLER) {} }
+                if (!w[0] && !w[1] && !w[2] && !w[3] && !tr) continue; char sb_[300]; sprintf_s(sb_, "[rootva]   p%d slot%u tracked=%d kind=%u res=%p dim=%u w=%llu h=%u d=%u fmt=%d mips=%u flags=%X raw=%08X %08X %08X %08X", p, k, (int)tr, tr ? di.kind : 0u, tr ? (void*)di.res : nullptr, (unsigned)rd.Dimension, (unsigned long long)rd.Width, rd.Height, (unsigned)rd.DepthOrArraySize, (int)rd.Format, (unsigned)rd.MipLevels, (unsigned)rd.Flags, w[0], w[1], w[2], w[3]); log_line("%s\r\n", sb_);
+            } } }
     { static const bool s_first = GetEnvironmentVariableA("ONRUSH_LOG_DISP_FIRST", nullptr, 0) > 0;   // first dispatch of each CS (+ frame)
       if (s_first && t_lastPso) { extern volatile LONG g_rtLogFrame; static UINT64 s_h[2048]; static volatile LONG s_n = 0; UINT64 h = (UINT64)BcPsoHash(t_lastPso); bool seen = false; LONG n_ = s_n; for (LONG q = 0; q < n_ && q < 2048; ++q) if (s_h[q] == h) { seen = true; break; }
         if (!seen) { LONG id_ = InterlockedIncrement(&s_n) - 1; if (id_ < 2048) { s_h[id_] = h; log_line("[dfirst] f=%ld cs=%016llx groups=%u,%u,%u\r\n", (long)g_rtLogFrame, (unsigned long long)h, ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ); } } } }
@@ -804,6 +837,7 @@ static void STDMETHODCALLTYPE BridgeCmdList_Dispatch(
     if (g_drawDetail && g_tsHeap && g_tsReadback && self && self->m_pRealCmdList && self->m_type == D3D12_COMMAND_LIST_TYPE_DIRECT) { LONG ti = InterlockedIncrement(&g_tsNext) - 1; if (ti < 1024) { tsIdx = ti; tsCl = self->m_pRealCmdList; g_tsInfo[ti] = { t_lastPso, ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ }; tsCl->EndQuery(g_tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, (UINT)(2 * ti)); } }
     if (g_drawDetail && InterlockedIncrement(&g_drawDetailCount) <= 3000)
         log_line("[disp] pso=%p groups=%u,%u,%u\r\n", t_lastPso, ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ);
+    if (self && self->m_pRealCmdList) capn::OnDispatch(self, t_lastPso);
     if (self && self->m_pRealCmdList && Upscaler_OnDispatch(self, ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ)) {
         if (tsIdx >= 0) { tsCl->EndQuery(g_tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, (UINT)(2 * tsIdx + 1)); tsCl->ResolveQueryData(g_tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, (UINT)(2 * tsIdx), 2, g_tsReadback, (UINT64)(2 * tsIdx) * 8); }
         Diag_AfterDispatch(self);
@@ -831,6 +865,21 @@ static void STDMETHODCALLTYPE BridgeCmdList_CopyBufferRegion(
     UINT64 NumBytes)
 {
     if (SrcOffset >= (16ull << 20) && pSrcBuffer) g_bigCopySrc = pSrcBuffer;
+    { static UINT64 s_wv = ~0ull; static volatile LONG s_wn = 0;   // dev diag: GPU copies that write ONRUSH_WATCH_VA ([watchcpy])
+      if (s_wv == ~0ull) { char b_[64] = {}; s_wv = 0; if (GetEnvironmentVariableA("ONRUSH_WATCH_VA", b_, sizeof(b_)) > 0) s_wv = _strtoui64(b_, nullptr, 16); }
+      if (s_wv && pDstBuffer && pSrcBuffer) { UINT64 dva = 0; __try { dva = pDstBuffer->GetGPUVirtualAddress(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        if (dva && s_wv >= dva + DstOffset && s_wv < dva + DstOffset + NumBytes && (InterlockedIncrement(&s_wn) % 97) == 1) {
+          void* scpu = nullptr; LONG n_ = g_placedBufCount; if (n_ > 20000) n_ = 20000; for (LONG k = 0; k < n_; ++k) if (g_placedBufs[k].res == pSrcBuffer) { scpu = (uint8_t*)g_placedBufs[k].cpu + SrcOffset + (s_wv - dva - DstOffset); break; }
+          int rw[4] = { 7, 7, 7, 7 }; uint8_t* mp_ = nullptr; D3D12_RANGE rr_ = { 0, 0 };
+          if (NumBytes >= 0x930 && SUCCEEDED(pSrcBuffer->Map(0, &rr_, (void**)&mp_)) && mp_) { __try { const uint8_t* q_ = mp_ + SrcOffset; rw[0] = *(const int*)(q_ + 0x8DC); rw[1] = *(const int*)(q_ + 0x90C); rw[2] = *(const int*)(q_ + 0x91C); rw[3] = *(const int*)(q_ + 0x8AC); } __except (EXCEPTION_EXECUTE_HANDLER) {} D3D12_RANGE wr_ = { 0, 0 }; pSrcBuffer->Unmap(0, &wr_); }
+          HMODULE hx = GetModuleHandleW(nullptr); extern volatile LONG g_rtLogFrame; char b_[300];
+          sprintf_s(b_, "[watchcpy] f=%ld dst=%p+%llu src=%p+%llu n=%llu srcCpuAtWatch=%p caller=game+0x%llX src141w=%d 144w=%d 145w=%d 138w=%d", (long)g_rtLogFrame, (void*)pDstBuffer, (unsigned long long)DstOffset, (void*)pSrcBuffer, (unsigned long long)SrcOffset, (unsigned long long)NumBytes, scpu, (unsigned long long)((uintptr_t)_ReturnAddress() - (uintptr_t)hx), rw[0], rw[1], rw[2], rw[3]); log_line("%s\r\n", b_); } } }
+    { static const bool s_sm = GetEnvironmentVariableA("ONRUSH_UAVDUMP_EVERY", nullptr, 0) > 0; static volatile LONG s_smn = 0;   // dev diag: copies touching the small exposure buffers
+      bool hit_ = false; for (LONG q_ = 0; s_sm && q_ < g_SmallUavN && q_ < 16; ++q_) if (g_SmallUav[q_] == pSrcBuffer || g_SmallUav[q_] == pDstBuffer) hit_ = true;
+      if (hit_ && InterlockedIncrement(&s_smn) <= 60) { HMODULE hx = GetModuleHandleW(nullptr); char b_[200];
+        sprintf_s(b_, "[smallcpy] cbr dst=%p+%llu(up=%d) src=%p+%llu n=%llu type=%d caller=game+0x%llX", (void*)pDstBuffer, (unsigned long long)DstOffset, pDstBuffer ? (int)IsUploadResource(pDstBuffer) : -1, (void*)pSrcBuffer, (unsigned long long)SrcOffset, (unsigned long long)NumBytes, self ? (int)self->m_type : -1, (unsigned long long)((uintptr_t)_ReturnAddress() - (uintptr_t)hx)); log_line("%s\r\n", b_); } }
+    { static volatile LONG s_up = 0; if (pDstBuffer && IsUploadResource(pDstBuffer) && InterlockedIncrement(&s_up) <= 40)
+        log_line("[cbr-upload] GPU copy INTO upload buffer dst=%p+%llu src=%p+%llu n=%llu\r\n", (void*)pDstBuffer, (unsigned long long)DstOffset, (void*)pSrcBuffer, (unsigned long long)SrcOffset, (unsigned long long)NumBytes); }
     { static const bool s_logAll = GetEnvironmentVariableA("ONRUSH_LOG_DISPATCH", nullptr, 0) > 0; static volatile LONG s_n = 0;
       if (s_logAll && InterlockedIncrement(&s_n) <= 3000) log_line("[cbr] dst=%p+%llu src=%p+%llu n=%llu\n", (void*)pDstBuffer, (unsigned long long)DstOffset, (void*)pSrcBuffer, (unsigned long long)SrcOffset, (unsigned long long)NumBytes); }
     if (self && self->m_pRealCmdList)
@@ -926,6 +975,11 @@ static void STDMETHODCALLTYPE BridgeCmdList_CopyResource(
     ID3D12Resource* pDstResource,
     ID3D12Resource* pSrcResource)
 {
+    { static const bool s_sm = GetEnvironmentVariableA("ONRUSH_UAVDUMP_EVERY", nullptr, 0) > 0; static volatile LONG s_smn = 0;
+      D3D12_RESOURCE_DESC rd_ = {}; if (s_sm && pSrcResource) SafeGetResourceDesc(pSrcResource, &rd_);
+      bool hit_ = false; for (LONG q_ = 0; s_sm && q_ < g_SmallUavN && q_ < 16; ++q_) if (g_SmallUav[q_] == pSrcResource || g_SmallUav[q_] == pDstResource) hit_ = true;
+      if (hit_ && InterlockedIncrement(&s_smn) <= 60) { HMODULE hx = GetModuleHandleW(nullptr); char b_[200];
+        sprintf_s(b_, "[smallcpy] copyres dst=%p(up=%d) src=%p w=%llu caller=game+0x%llX", (void*)pDstResource, pDstResource ? (int)IsUploadResource(pDstResource) : -1, (void*)pSrcResource, (unsigned long long)rd_.Width, (unsigned long long)((uintptr_t)_ReturnAddress() - (uintptr_t)hx)); log_line("%s\r\n", b_); } }
     if (self && self->m_pRealCmdList)
         { WatchAo("copyres-dst", pDstResource); self->m_pRealCmdList->CopyResource(pDstResource, pSrcResource); }
 }
@@ -1717,6 +1771,7 @@ static void STDMETHODCALLTYPE BridgeCmdList_OMSetRenderTargets(
 
     t_om = { (void*)self, NumRenderTargetDescriptors, RTsSingleHandleToDescriptorRange, (NumRenderTargetDescriptors > 0 && pRenderTargetDescriptors) ? (unsigned long long)pRenderTargetDescriptors[0].ptr : 0ull,
              (NumRenderTargetDescriptors > 1 && pRenderTargetDescriptors) ? (unsigned long long)pRenderTargetDescriptors[1].ptr : 0ull, (NumRenderTargetDescriptors > 2 && pRenderTargetDescriptors) ? (unsigned long long)pRenderTargetDescriptors[2].ptr : 0ull, pDS ? (unsigned long long)pDS->ptr : 0ull };
+    capn::OnTargets(self, self->m_pActiveRenderTarget, NumRenderTargetDescriptors, pDS != nullptr);
     self->m_pRealCmdList->OMSetRenderTargets(
         NumRenderTargetDescriptors,
         pRenderTargetDescriptors,
@@ -1851,7 +1906,8 @@ static void STDMETHODCALLTYPE BridgeCmdList_Slot84_CopyResourceX(
         log_line("[copyX] dst=%p %llux%u fmt=%d samples=%u | src=%p %llux%u fmt=%d samples=%u flags=0x%X\r\n",
                  pDst, (unsigned long long)dd.Width, dd.Height, (int)dd.Format, dd.SampleDesc.Count,
                  pSrc, (unsigned long long)sd.Width, sd.Height, (int)sd.Format, sd.SampleDesc.Count, flags);
-    if (pDst == pSrc || IsUploadResource(pDst) || IsStagingBuffer(pDst)) return;
+    const bool readback = IsReadbackResource(pDst);   // always COPY_DEST: ListEnsureState leaves it alone
+    if (pDst == pSrc || (!readback && (IsUploadResource(pDst) || IsStagingBuffer(pDst)))) return;
     D3D12_RESOURCE_STATES dBefore = GetTrackedResourceState(pDst, D3D12_RESOURCE_STATE_COMMON);
     D3D12_RESOURCE_STATES sBefore = GetTrackedResourceState(pSrc, D3D12_RESOURCE_STATE_COMMON);
     ListEnsureState(self, pDst, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -2025,11 +2081,17 @@ static void ExecIndirectScoped(BridgeCommandList* self, ID3D12CommandSignature* 
     if (g_drawDetail && (((LookupSigKind(sig) / 1000) == 2 || (LookupSigKind(sig) / 1000) == 105) == (GetEnvironmentVariableA("ONRUSH_XPROBE_DISPATCH", nullptr, 0) > 0))) { static volatile LONG s_xp = 0; LONG ix = InterlockedIncrement(&s_xp) - 1; if (ix < 16) { g_xProbe[ix] = { LookupSigKind(sig), arg, aoff, cnt, coff, maxc, sig, (self->m_pActiveRenderTarget ? self->m_pActiveRenderTarget : LookupRtvResource((SIZE_T)t_om.h0)) }; g_xProbeCount = ix + 1; } }
     { static long s_la = -2; if (s_la == -2) { char lb[16] = {}; s_la = GetEnvironmentVariableA("ONRUSH_LOG_DISPATCH", lb, sizeof(lb)) > 0 ? atol(lb) : -1; }
       extern volatile LONG g_rtLogFrame;
-      if (s_la > 1 && g_rtLogFrame == s_la) log_line("%s pso=%p sh=%016llx list=%d sig=%d max=%u arg=%p+%llu\r\n", "[dispall] X", t_lastPso, (unsigned long long)BcPsoHash(t_lastPso), self ? (int)self->m_type : -1, LookupSigKind(sig), maxc, (void*)arg, (unsigned long long)aoff); }
+      if (s_la > 1 && g_rtLogFrame == s_la) {
+        ID3D12Resource* rt_ = self->m_pActiveRenderTarget ? self->m_pActiveRenderTarget : LookupRtvResource((SIZE_T)t_om.h0);
+        D3D12_RESOURCE_DESC rd_ = {}; if (rt_) SafeGetResourceDesc(rt_, &rd_);
+        log_line("%s pso=%p sh=%016llx list=%d sig=%d max=%u arg=%p+%llu rt=%p %llux%u f%d vp=%.0f,%.0f %.0fx%.0f\r\n", "[dispall] X", t_lastPso, (unsigned long long)BcPsoHash(t_lastPso), self ? (int)self->m_type : -1, LookupSigKind(sig), maxc, (void*)arg, (unsigned long long)aoff,
+                 (void*)rt_, (unsigned long long)rd_.Width, rd_.Height, (int)rd_.Format, t_vp0.TopLeftX, t_vp0.TopLeftY, t_vp0.Width, t_vp0.Height); } }
+    if (self && self->m_type == D3D12_COMMAND_LIST_TYPE_DIRECT) DbgPsoDraw("xind", maxc, 1);
     PsQueryScope psqx(self, 'X', maxc);
     if ((LookupSigKind(sig) / 1000) <= 1) { LogDrawOnRtWidth(self, 0xFFFFFFFFu, maxc); if (SkipDrawByShader()) return; }
     LONG bc = BcBegin(self, 'X', (UINT)LookupSigKind(sig), maxc, (UINT)aoff);
     if (bc >= 0) BcCopyArgs(self, bc, arg, aoff, cnt, coff);
+    { const int ck = LookupSigKind(sig) / 1000; if (ck == 2 || ck == 105) capn::OnDispatch(self, t_lastPso); else capn::OnDraw(self, t_lastPso, t_vp0); }
     ID3D12Resource* guard = XDispatchGuardBegin(self, sig, maxc, arg, aoff, cnt);
     self->m_pRealCmdList->ExecuteIndirect(sig, maxc, arg, aoff, cnt, coff);
     if (guard) self->m_pRealCmdList->SetPredication(nullptr, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
@@ -2075,6 +2137,7 @@ static void STDMETHODCALLTYPE BridgeCmdList_ExecuteIndirect(
                  (unsigned long long)rva);
     }
 
+    FindDescIn(t_ctab, "ei-cs"); FindDescIn(t_gtab, "ei-gfx");   // dev diag (ONRUSH_FIND_UAV): indirect dispatches/draws too
     // Bypass calls from gputiming (profiling/timestamp readback) which do not pass standard PC indirect arguments
     if (rva >= 0xBECE8 && rva <= 0xBEFD0) {
         return;

@@ -54,6 +54,17 @@ static const wchar_t *const kUpscalerIni[] = {L"TAA", L"FSR", L"DLSS"};
 static wchar_t g_ini[MAX_PATH] = {};
 static HMODULE g_exe = nullptr;
 static bool g_tearingSupported = false;
+static bool g_pauseCategories = false;   // the pause menu's options have a GRAPHICS category (pause_options.inc)
+
+// Quality mode of FSR / DLSS: the render size as a fraction of the output (the modes both vendors define).
+// M_CUSTOM leaves the render size to the RENDER RESOLUTION row and the output to the quality preset.
+enum { M_CUSTOM, M_ULTRAPERF, M_PERF, M_BALANCED, M_QUALITY, M_NATIVE, M_COUNT };
+static const float kUpsScale[M_COUNT] = {0.0f, 0.33334f, 0.5f, 0.58f, 0.66667f, 1.0f};
+static const wchar_t *const kUpsModeIni[M_COUNT] = {L"Custom", L"UltraPerformance", L"Performance", L"Balanced", L"Quality", L"Native"};
+static volatile LONG g_upsMode = M_CUSTOM;
+static bool UpsModeOn() { return g_upscaler != 0 && g_upsMode != M_CUSTOM; }
+static const LONG kFsrSharpDefault = 30;   // percent
+static volatile LONG g_fsrSharp = kFsrSharpDefault;
 
 // Profile names the game reads (near the exe so `lea reg,[rip+x]` can reach them).
 static char *g_qcName = nullptr;     // "QualityConfig-<suffix>"
@@ -83,6 +94,9 @@ static void SaveIni() {
   swprintf_s(b, L"%ld", (long)g_vsync);
   WritePrivateProfileStringW(L"Display", L"VSync", b, g_ini);
   WritePrivateProfileStringW(L"Graphics", L"Upscaler", kUpscalerIni[g_upscaler >= 0 && g_upscaler < 3 ? g_upscaler : 0], g_ini);
+  WritePrivateProfileStringW(L"Graphics", L"UpscalerMode", kUpsModeIni[g_upsMode], g_ini);
+  swprintf_s(b, L"%ld", (long)g_fsrSharp);
+  WritePrivateProfileStringW(L"Graphics", L"FsrSharpness", b, g_ini);
 }
 
 // ---- texts --------------------------------------------------------------------------------------
@@ -168,6 +182,19 @@ static const Text kTexts[] = {
                         "Nowa rozdzielczość zostanie użyta przy następnym uruchomieniu ONRUSH."}},
   {"ID_RL_UPSCALER", {"UPSCALER", "UPSCALER", "MISE À L'ÉCHELLE", "ESCALADO", "UPSCALER", "UPSCALER", "SKALOWANIE"}},
   {"ID_RL_UPS_TAA", {"TAA", "TAA", "TAA", "TAA", "TAA", "TAA", "TAA"}},
+  {"ID_RL_UPSMODE", {"UPSCALER MODE", "MODO DO UPSCALER", "MODE D'ÉCHELLE", "MODO DE ESCALADO", "UPSCALER-MODUS",
+                     "MODO UPSCALER", "TRYB SKALOWANIA"}},
+  {"ID_RL_UM_CUSTOM", {"CUSTOM", "PERSONALIZADO", "PERSONNALISÉ", "PERSONALIZADO", "BENUTZERDEFINIERT", "PERSONALIZZATA", "WŁASNY"}},
+  {"ID_RL_UM_ULTRAPERF", {"ULTRA PERFORMANCE", "ULTRA DESEMPENHO", "ULTRA PERFORMANCES", "ULTRARRENDIMIENTO", "ULTRA-LEISTUNG",
+                          "ULTRA PRESTAZIONI", "ULTRA WYDAJNOŚĆ"}},
+  {"ID_RL_UM_PERF", {"PERFORMANCE", "DESEMPENHO", "PERFORMANCES", "RENDIMIENTO", "LEISTUNG", "PRESTAZIONI", "WYDAJNOŚĆ"}},
+  {"ID_RL_UM_BALANCED", {"BALANCED", "EQUILIBRADO", "ÉQUILIBRÉ", "EQUILIBRADO", "AUSGEGLICHEN", "BILANCIATO", "ZRÓWNOWAŻONY"}},
+  {"ID_RL_UM_QUALITY", {"QUALITY", "QUALIDADE", "QUALITÉ", "CALIDAD", "QUALITÄT", "QUALITÀ", "JAKOŚĆ"}},
+  {"ID_RL_UM_DLAA", {"DLAA", "DLAA", "DLAA", "DLAA", "DLAA", "DLAA", "DLAA"}},
+  {"ID_RL_UM_NATIVEAA", {"NATIVE AA", "AA NATIVO", "AA NATIF", "AA NATIVO", "NATIVES AA", "AA NATIVO", "NATYWNE AA"}},
+  {"ID_RL_FSRSHARP", {"FSR SHARPNESS", "NITIDEZ DO FSR", "NETTETÉ FSR", "NITIDEZ DE FSR", "FSR-SCHÄRFE", "NITIDEZZA FSR", "OSTROŚĆ FSR"}},
+  // pause menu options (pause_options.inc)
+  {"ID_RL_PAUSE_GENERAL", {"GENERAL", "GERAL", "GÉNÉRAL", "GENERAL", "ALLGEMEIN", "GENERALI", "OGÓLNE"}},
   // FSR and DLSS: the name comes from the upscaler module (FSR 3.1 or FSR 4, by what the GPU runs)
   {"ID_RL_UPS_DLSS_NA", {"DLSS (UNSUPPORTED)", "DLSS (SEM SUPORTE)", "DLSS (NON PRIS EN CHARGE)", "DLSS (NO COMPATIBLE)",
                          "DLSS (NICHT UNTERSTÜTZT)", "DLSS (NON SUPPORTATO)", "DLSS (NIEOBSŁUGIWANE)"}},
@@ -221,6 +248,20 @@ static const Text kTexts[] = {
   {"ID_RL_PROF_DONE", {"Profile changed to %s.", "Perfil trocado para %s.", "Profil changé : %s.",
                        "Perfil cambiado a %s.", "Profil gewechselt zu %s.", "Profilo cambiato in %s.",
                        "Zmieniono profil na %s."}},
+  {"ID_RL_LAN_JOINED", {"%s joined the room", "%s entrou na sala", "%s a rejoint la salle", "%s entró en la sala",
+                        "%s ist beigetreten", "%s è entrato nella stanza", "%s dołącza do pokoju"}},
+  {"ID_RL_LAN_ENTERED", {"You joined the room of %s", "Você entrou na sala de %s", "Vous êtes dans la salle de %s",
+                         "Entraste en la sala de %s", "Du bist im Raum von %s", "Sei nella stanza di %s",
+                         "Jesteś w pokoju gracza %s"}},
+  {"ID_RL_LAN_LEFT", {"%s left the room", "%s saiu da sala", "%s a quitté la salle", "%s salió de la sala",
+                      "%s hat den Raum verlassen", "%s ha lasciato la stanza", "%s opuszcza pokój"}},
+  {"ID_RL_LAN_BUSY", {"Race in progress; you join when it ends", "Corrida em andamento; você entra quando acabar",
+                      "Course en cours ; vous entrerez à la fin", "Carrera en curso; entrarás cuando termine",
+                      "Rennen läuft; Beitritt, sobald es endet", "Gara in corso; entrerai alla fine",
+                      "Trwa wyścig; dołączysz po jego zakończeniu"}},
+  {"ID_RL_LAN_SEARCH", {"Room not found yet: %s", "Sala ainda não encontrada: %s", "Salle pas encore trouvée : %s",
+                        "Sala aún no encontrada: %s", "Raum noch nicht gefunden: %s", "Stanza non ancora trovata: %s",
+                        "Nie znaleziono jeszcze pokoju: %s"}},
   {"ID_RL_SAME_AS_TEXT", {"SAME AS TEXT", "IGUAL AO TEXTO", "COMME LE TEXTE", "IGUAL AL TEXTO", "WIE TEXT",
                           "COME IL TESTO", "JAK TEKST"}},
   {"ID_RL_LANG_EN", {"ENGLISH", "ENGLISH", "ENGLISH", "ENGLISH", "ENGLISH", "ENGLISH", "ENGLISH"}},
@@ -266,9 +307,9 @@ static const char *HookLocalise(const char *key) {
       if (strcmp(key, kFpsKeys[i]) == 0) return kFpsLabels[i];
     for (int i = 0; i < (int)_countof(kPctKeys); ++i)
       if (strcmp(key, kPctKeys[i]) == 0) return kPctLabels[i];
-    // aspect ratios and resolutions: the text is the key's tail ("ID_RL_AR_16:9", "ID_RL_DR_2560x1440")
+    // plain values ("ID_RL_TV_58%"), aspect ratios and resolutions: the text is the key's tail ("ID_RL_AR_16:9", "ID_RL_DR_2560x1440")
     // profile names and composed sentences too ("ID_RL_PN_<name>", "ID_RL_TX_<text>", profile_switch.inc)
-    if ((key[6] == 'A' && key[7] == 'R' || key[6] == 'D' && key[7] == 'R' || key[6] == 'P' && key[7] == 'N' ||
+    if ((key[6] == 'A' && key[7] == 'R' || key[6] == 'D' && key[7] == 'R' || key[6] == 'P' && key[7] == 'N' || key[6] == 'T' && key[7] == 'V' ||
          key[6] == 'T' && key[7] == 'X') && key[8] == '_')
       return key + 9;
     for (const Text &t : kTexts)
@@ -391,11 +432,16 @@ static void BuildRules() {
     // scale needs at the output size (render targets are sized from it, so a larger cap only wastes GPU
     // memory). Always set: the profiles' caps are made for a 1920x1080 output (at 1920x1080 the rule
     // gives each preset's own render size).
-    float s = kPctScale[v];
+    float s = UpsModeOn() ? kUpsScale[g_upsMode] : kPctScale[v];
     int w = display::g_w, h = display::g_h;
     AddRule(r, n, "Memory/DisplayToRenderScale", CT_FLOAT, RM_SET, s);
     AddRule(r, n, "Memory/MaxRenderWidth", CT_INT, RM_SET, (float)(((int)(w * s) + 7) & ~7));
     AddRule(r, n, "Memory/MaxRenderHeight", CT_INT, RM_SET, (float)(((int)(h * s) + 7) & ~7));
+    if (UpsModeOn()) {  // the upscaler's output (the game's history buffers) is the screen, whatever the preset's is
+      AddRule(r, n, "Memory/DisplayToHistoryScale", CT_FLOAT, RM_SET, 1.0f);
+      AddRule(r, n, "Memory/MaxHistoryWidth", CT_INT, RM_SET, (float)w);
+      AddRule(r, n, "Memory/MaxHistoryHeight", CT_INT, RM_SET, (float)h);
+    }
   }
   v = g_detail[D_SHADOWS];
   if (Custom(D_SHADOWS)) {  // LOW / MEDIUM (= DefaultShadows) / HIGH / ULTRA: filter taps and cascade reach
@@ -573,7 +619,7 @@ static const char *const kPresetKeys[kPresetCount] = {"ID_RL_Q_XBOXONE", "ID_RL_
                                                      "ID_RL_Q_ULTRA"};  // kPresetOrder
 static const char *const kOnOffKeys[] = {"ID_RL_OFF", "ID_RL_ON"};
 enum : uint32_t { kIdQuality = 0x52, kIdFps = 0x53, kIdVsync = 0x54, kIdDetail0 = 0x55, kIdUpscaler = 0x5D,
-                  kIdWinMode = 0x5E, kIdAspect = 0x5F, kIdDisplayRes = 0x60 };
+                  kIdWinMode = 0x5E, kIdAspect = 0x5F, kIdDisplayRes = 0x60, kIdUpsMode = 0x61, kIdFsrSharp = 0x62 };
 
 static int ListIndex(float v, int count) {
   int i = (int)(v + 0.5f);
@@ -633,8 +679,45 @@ static void SetRow(uint32_t id, const char *name, float value, const char *const
     }
   }
 }
+static void ShowUpscalerRows();
 static void ShowDetailValues() {
   for (int d = 0; d < D_COUNT; ++d) SetRow(kIdDetail0 + d, kDetail[d].name, (float)g_detail[d]);
+  ShowUpscalerRows();
+}
+
+// ---- upscaler rows ------------------------------------------------------------------------------
+// A row that does not apply shows one fixed value: the mode with TAA ("-"), the sharpness without FSR ("-"), and
+// the render resolution while a mode decides it (the mode's percentage).
+struct RowList { const char *const *values; uint32_t count; float value; };
+static const char *const kNoneVal[] = {"ID_RL_TV_-"};
+static const char *const kUpsModeFsr[M_COUNT] = {"ID_RL_UM_CUSTOM", "ID_RL_UM_ULTRAPERF", "ID_RL_UM_PERF", "ID_RL_UM_BALANCED",
+                                                 "ID_RL_UM_QUALITY", "ID_RL_UM_NATIVEAA"};
+static const char *const kUpsModeDlss[M_COUNT] = {"ID_RL_UM_CUSTOM", "ID_RL_UM_ULTRAPERF", "ID_RL_UM_PERF", "ID_RL_UM_BALANCED",
+                                                  "ID_RL_UM_QUALITY", "ID_RL_UM_DLAA"};
+static const char *const kUpsModePct[M_COUNT] = {"ID_RL_TV_-", "ID_RL_TV_33%", "ID_RL_TV_50%", "ID_RL_TV_58%", "ID_RL_TV_67%", "ID_RL_TV_100%"};
+static const char *const kSharpKeys[] = {"ID_RL_TV_0%", "ID_RL_TV_10%", "ID_RL_TV_20%", "ID_RL_TV_30%", "ID_RL_TV_40%", "ID_RL_TV_50%",
+                                         "ID_RL_TV_60%", "ID_RL_TV_70%", "ID_RL_TV_80%", "ID_RL_TV_90%", "ID_RL_TV_100%"};
+// DLSS runs FSR where it is not available
+static bool RunsFsr() { return g_upscaler == 1 || (g_upscaler == 2 && !ups::DlssAvailable()); }
+static RowList ResList() {
+  if (UpsModeOn()) return {&kUpsModePct[g_upsMode], 1, 0.0f};
+  return {kDetail[D_RES].values, kDetail[D_RES].count, (float)g_detail[D_RES]};
+}
+static RowList ModeList() {
+  if (g_upscaler == 0) return {kNoneVal, 1, 0.0f};
+  return {RunsFsr() ? kUpsModeFsr : kUpsModeDlss, M_COUNT, (float)g_upsMode};
+}
+static RowList SharpList() {
+  if (!RunsFsr()) return {kNoneVal, 1, 0.0f};
+  return {kSharpKeys, (uint32_t)_countof(kSharpKeys), (float)(g_fsrSharp / 10)};
+}
+static void ShowUpscalerRows() {
+  RowList l = ResList();
+  SetRow(kIdDetail0 + D_RES, kDetail[D_RES].name, l.value, l.values, l.count);
+  l = ModeList();
+  SetRow(kIdUpsMode, "ID_RL_UPSMODE", l.value, l.values, l.count);
+  l = SharpList();
+  SetRow(kIdFsrSharp, "ID_RL_FSRSHARP", l.value, l.values, l.count);
 }
 
 // ---- display rows -------------------------------------------------------------------------------
@@ -734,10 +817,24 @@ static void OnFps(float value, int) {
   log_line("[gfx] frame rate limit -> %d\r\n", kFpsChoices[g_fpsIdx]);
 }
 static const char *const kUpscalerKeys[] = {"ID_RL_UPS_TAA", "ID_RL_UPS_FSR", "ID_RL_UPS_DLSS"};
-static void OnUpscaler(float value, int) {
-  g_upscaler = ListIndex(value, 3);
+static void SetUpscaler(LONG u, LONG mode) {
+  if (u < 0 || u > 2 || mode < 0 || mode >= M_COUNT) return;
+  const bool wasOn = UpsModeOn(); const LONG wasMode = g_upsMode;
+  g_upscaler = u; g_upsMode = mode;
+  ShowUpscalerRows();
   SaveIni();
-  log_line("[gfx] upscaler -> %ls\r\n", kUpscalerIni[g_upscaler]);
+  if (UpsModeOn() != wasOn || (wasOn && mode != wasMode)) { BuildRules(); ApplyQualityProfile(); }
+  log_line("[gfx] upscaler -> %ls, mode %ls\r\n", kUpscalerIni[u], kUpsModeIni[mode]);
+}
+static void OnUpscaler(float value, int) { SetUpscaler(ListIndex(value, 3), g_upsMode); }
+static void OnUpsMode(float value, int) {
+  if (g_upscaler != 0) SetUpscaler(g_upscaler, ListIndex(value, M_COUNT));
+}
+static void OnFsrSharp(float value, int) {
+  if (!RunsFsr()) return;
+  g_fsrSharp = ListIndex(value, (int)_countof(kSharpKeys)) * 10;
+  SaveIni();
+  log_line("[gfx] FSR sharpness -> %ld%%\r\n", (long)g_fsrSharp);
 }
 static void OnVsync(float value, int) {
   g_vsync = ListIndex(value, 2);
@@ -746,6 +843,7 @@ static void OnVsync(float value, int) {
 }
 
 static void OnDetail(int d, float value) {
+  if (d == D_RES && UpsModeOn()) return;   // the row shows the upscaler mode's size
   LONG v = ListIndex(value, (int)kDetail[d].count);
   if (v == g_detail[d]) return;
   g_detail[d] = v;
@@ -804,10 +902,19 @@ static void AddRows(void *page) {
   for (int d = 0; d < D_COUNT; ++d) {
     it.name = kDetail[d].name; it.callback = kDetailCallbacks[d]; it.id = kIdDetail0 + d;
     it.values = kDetail[d].values; it.count = kDetail[d].count; it.value = (float)g_detail[d];
+    if (d == D_RES) { RowList l = ResList(); it.values = l.values; it.count = l.count; it.value = l.value; }
     add(page, &it);
     if (d == D_RES) {
+      RowList l = ModeList();
       it.name = "ID_RL_UPSCALER"; it.callback = (void *)&OnUpscaler; it.id = kIdUpscaler;
       it.values = kUpscalerKeys; it.count = 3; it.value = (float)g_upscaler;
+      add(page, &it);
+      it.name = "ID_RL_UPSMODE"; it.callback = (void *)&OnUpsMode; it.id = kIdUpsMode;
+      it.values = l.values; it.count = l.count; it.value = l.value;
+      add(page, &it);
+      l = SharpList();
+      it.name = "ID_RL_FSRSHARP"; it.callback = (void *)&OnFsrSharp; it.id = kIdFsrSharp;
+      it.values = l.values; it.count = l.count; it.value = l.value;
       add(page, &it);
     }
   }
@@ -820,6 +927,9 @@ static void AddRows(void *page) {
   static volatile LONG s_n = 0;
   log_line("[gfx] graphics rows added to the options page (build #%ld)\r\n", InterlockedIncrement(&s_n));
 }
+
+// The pause menu's single list: the rows go there only when its options have no categories.
+static void AddPauseRows(void *page) { if (!g_pauseCategories) AddRows(page); }
 
 // ---- patching helpers ---------------------------------------------------------------------------
 static bool WriteCode(uint8_t *p, const void *src, size_t n) {
@@ -903,6 +1013,14 @@ static void Install(HMODULE hExe) {
     if (!GetEnvironmentVariableW(L"ONRUSH_UPSCALER", u, 16) && g_ini[0]) GetPrivateProfileStringW(L"Graphics", L"Upscaler", L"TAA", u, 16, g_ini);
     g_upscaler = (_wcsicmp(u, L"FSR") == 0 || _wcsicmp(u, L"FSR2") == 0) ? 1 : _wcsicmp(u, L"DLSS") == 0 ? 2 : 0;
   }
+  {
+    wchar_t m[24] = {};
+    if (!GetEnvironmentVariableW(L"ONRUSH_UPSCALER_MODE", m, 24) && g_ini[0])
+      GetPrivateProfileStringW(L"Graphics", L"UpscalerMode", kUpsModeIni[M_CUSTOM], m, 24, g_ini);
+    for (LONG i = 0; i < M_COUNT; ++i) if (_wcsicmp(m, kUpsModeIni[i]) == 0) g_upsMode = i;
+    int s = g_ini[0] ? (int)GetPrivateProfileIntW(L"Graphics", L"FsrSharpness", kFsrSharpDefault, g_ini) : kFsrSharpDefault;
+    g_fsrSharp = s < 0 || s > 100 ? kFsrSharpDefault : (s + 5) / 10 * 10;
+  }
   // Detail rows: [Graphics] DetailLevels=1 = level indexes; older inis had 0 = AUTO (-> the preset's
   // level) and every level one higher (debris: 1 few, 2 many). Missing keys take the preset's level.
   {
@@ -975,7 +1093,7 @@ static void Install(HMODULE hExe) {
     pauStub = q;
     *q++ = 0x48; *q++ = 0x89; *q++ = 0xD9;              // mov rcx, rbx (the pause options page)
     *q++ = 0x48; *q++ = 0x83; *q++ = 0xEC; *q++ = 0x20; // sub rsp, 20h
-    *q++ = 0x48; *q++ = 0xB8; { void *f = (void *)&AddRows; memcpy(q, &f, 8); q += 8; }  // mov rax, AddRows
+    *q++ = 0x48; *q++ = 0xB8; { void *f = (void *)&AddPauseRows; memcpy(q, &f, 8); q += 8; }  // mov rax, AddPauseRows
     *q++ = 0xFF; *q++ = 0xD0;                           // call rax
     *q++ = 0x48; *q++ = 0x83; *q++ = 0xC4; *q++ = 0x20; // add rsp, 20h
     q = EmitJmpAbs(q, exe + 0x00355988);

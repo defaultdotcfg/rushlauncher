@@ -179,6 +179,8 @@ def disasm(code):
             w2 = W(i + 1); ln = 2
             op = (w >> 17) & 0x1FF; vd = w & 0xFF; abs_ = (w >> 8) & 7; clamp = (w >> 11) & 1
             s0 = w2 & 0x1FF; s1 = (w2 >> 9) & 0x1FF; s2 = (w2 >> 18) & 0x1FF; omod = (w2 >> 27) & 3; neg = (w2 >> 29) & 7
+            # VOP3b (carry-out ops 293-298, div_scale): bits 8-14 hold the SGPR destination, not abs/clamp
+            if op in (293, 294, 295, 296, 297, 298, 365, 366): abs_ = clamp = 0
             def mod(k, t):
                 if (abs_ >> k) & 1: t = f"|{t}|"
                 if (neg >> k) & 1: t = "-" + t

@@ -13,11 +13,13 @@
 #define ID_KB_CLEAR      1104
 #define ID_KB_DEFAULTS   1105
 #define ID_KB_ICONS      1106
+#define ID_KB_PADMODE    1107
+#define ID_KB_HAPTIC     1108
 #define KB_TIMER_ID      0x7710
 #define KB_CAPTURE_MS    10000
 
 static HWND g_hTabControls = nullptr, g_hKbList = nullptr, g_hKbKey1 = nullptr, g_hKbKey2 = nullptr, g_hKbClear = nullptr,
-            g_hKbDefaults = nullptr, g_hKbIcons = nullptr;
+            g_hKbDefaults = nullptr, g_hKbIcons = nullptr, g_hKbPadMode = nullptr, g_hKbHaptic = nullptr;
 static unsigned char g_km[KM_COUNT][KM_SLOTS];
 static int g_kbCapSlot = -1;          // slot being captured (-1: none)
 static int g_kbCapAction = -1;
@@ -28,7 +30,9 @@ static int g_kbStatusKey = 0;
 
 enum KbStr { K_TAB, K_TITLE, K_HINT, K_COL_ACTION, K_COL_KEY1, K_COL_KEY2, K_SELECTED, K_KEY1, K_KEY2, K_CLEAR, K_DEFAULTS,
              K_CANCEL, K_CAPTURE_FMT, K_RESERVED_FMT, K_SAVED, K_RESTORED, K_CONFIRM_DEF, K_NOTE, K_NONE, K_PICK,
-             K_ICONS, K_ICONS_AUTO, K_ICONS_XBOX, K_ICONS_PS, K_COUNT };
+             K_ICONS, K_ICONS_AUTO, K_ICONS_XBOX, K_ICONS_PS,
+             K_PADMODE, K_PADMODE_AUTO, K_PADMODE_XINPUT, K_PADMODE_HID,
+             K_HAPTIC, K_HAPTIC_ALL, K_HAPTIC_DS, K_HAPTIC_XBOX, K_HAPTIC_OFF, K_COUNT };
 static const wchar_t *kKbStr[K_COUNT][3] = {
     { L"Controles", L"Controls", L"Controles" },
     { L"CONTROLES", L"CONTROLS", L"CONTROLES" },
@@ -59,6 +63,15 @@ static const wchar_t *kKbStr[K_COUNT][3] = {
     { L"Automático (pelo controle)", L"Automatic (by controller)", L"Automático (según el mando)" },
     { L"Xbox", L"Xbox", L"Xbox" },
     { L"PlayStation", L"PlayStation", L"PlayStation" },
+    { L"Leitura do controle", L"Controller input", L"Lectura del mando" },
+    { L"Automático (XInput, depois DualSense direto)", L"Automatic (XInput, then DualSense direct)", L"Automático (XInput, luego DualSense directo)" },
+    { L"Só XInput (Xbox e emulados)", L"XInput only (Xbox and emulated)", L"Solo XInput (Xbox y emulados)" },
+    { L"Só HID direto (DualSense por USB)", L"Direct HID only (DualSense over USB)", L"Solo HID directo (DualSense por USB)" },
+    { L"Feedback háptico", L"Haptic feedback", L"Respuesta háptica" },
+    { L"Tudo ligado (PS5 + gatilhos Xbox)", L"All on (PS5 + Xbox triggers)", L"Todo activado (PS5 + gatillos Xbox)" },
+    { L"Só PS5 (DualSense)", L"PS5 only (DualSense)", L"Solo PS5 (DualSense)" },
+    { L"Só gatilhos Xbox (Series, G7 Pro...)", L"Xbox triggers only (Series, G7 Pro...)", L"Solo gatillos Xbox (Series, G7 Pro...)" },
+    { L"Desligado (vibração comum)", L"Off (plain rumble)", L"Desactivado (vibración normal)" },
 };
 static const wchar_t *KT(KbStr s) { return kKbStr[s][g_uiLang]; }
 
@@ -191,6 +204,49 @@ static void KbIconsFill()
     SendMessageW(g_hKbIcons, CB_SETCURSEL, KbIconsLoad(), 0);
 }
 
+// onrush.ini [Input] PadMode = Auto | XInput | HID, and the haptic switches (read by the bridge, pad_extra.inc).
+// The combo maps to: DualSenseHaptics (trigger effects of the DualSense) and XboxTriggerRumble (trigger motors of
+// Xbox pads) - two independent families. TriggerRumbleScale / DualSenseResistance stay ini-only.
+static const wchar_t *kKbPadModeIni[3] = { L"Auto", L"XInput", L"HID" };
+static int KbPadModeLoad()
+{
+    wchar_t v[16];
+    GetPrivateProfileStringW(L"Input", L"PadMode", L"Auto", v, 16, KbIniPath().c_str());
+    if (!_wcsicmp(v, L"XInput")) return 1;
+    if (!_wcsicmp(v, L"HID") || !_wcsicmp(v, L"DirectInput")) return 2;
+    return 0;
+}
+static int KbHapticLoad()
+{
+    std::wstring ini = KbIniPath();
+    bool ds = GetPrivateProfileIntW(L"Input", L"DualSenseHaptics", 1, ini.c_str()) != 0;
+    bool xb = GetPrivateProfileIntW(L"Input", L"XboxTriggerRumble", 1, ini.c_str()) != 0;
+    return ds && xb ? 0 : ds ? 1 : xb ? 2 : 3;
+}
+static void KbHapticSave(int sel)
+{
+    std::wstring ini = KbIniPath();
+    bool ds = sel == 0 || sel == 1, xb = sel == 0 || sel == 2;
+    WritePrivateProfileStringW(L"Input", L"DualSenseHaptics", ds ? L"1" : L"0", ini.c_str());
+    WritePrivateProfileStringW(L"Input", L"DualSenseTriggerFx", ds ? L"1" : L"0", ini.c_str());
+    WritePrivateProfileStringW(L"Input", L"XboxTriggerRumble", xb ? L"1" : L"0", ini.c_str());
+}
+static void KbPadFill()
+{
+    if (g_hKbPadMode)
+    {
+        SendMessageW(g_hKbPadMode, CB_RESETCONTENT, 0, 0);
+        for (KbStr k : { K_PADMODE_AUTO, K_PADMODE_XINPUT, K_PADMODE_HID }) SendMessageW(g_hKbPadMode, CB_ADDSTRING, 0, (LPARAM)KT(k));
+        SendMessageW(g_hKbPadMode, CB_SETCURSEL, KbPadModeLoad(), 0);
+    }
+    if (g_hKbHaptic)
+    {
+        SendMessageW(g_hKbHaptic, CB_RESETCONTENT, 0, 0);
+        for (KbStr k : { K_HAPTIC_ALL, K_HAPTIC_DS, K_HAPTIC_XBOX, K_HAPTIC_OFF }) SendMessageW(g_hKbHaptic, CB_ADDSTRING, 0, (LPARAM)KT(k));
+        SendMessageW(g_hKbHaptic, CB_SETCURSEL, KbHapticLoad(), 0);
+    }
+}
+
 static void KbSave()
 {
     std::wstring ini = KbIniPath();
@@ -264,6 +320,7 @@ static void KbApplyLanguage()
     SetWindowTextW(g_hKbClear, KT(K_CLEAR));
     SetWindowTextW(g_hKbDefaults, KT(K_DEFAULTS));
     KbIconsFill();
+    KbPadFill();
     KbRefreshList();
 }
 
@@ -361,7 +418,13 @@ static void KbCreateControls(HWND hwnd)
     g_hKbIcons = CreateWindowW(WC_COMBOBOXW, L"", WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL,
                                X, 428, W, 200, hwnd, (HMENU)ID_KB_ICONS, nullptr, nullptr);
     SetWindowTheme(g_hKbIcons, g_pal.dark ? L"DarkMode_CFD" : L"CFD", nullptr);
+    const DWORD cbs = WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL;
+    g_hKbPadMode = CreateWindowW(WC_COMBOBOXW, L"", cbs, X, 490, W, 200, hwnd, (HMENU)ID_KB_PADMODE, nullptr, nullptr);
+    SetWindowTheme(g_hKbPadMode, g_pal.dark ? L"DarkMode_CFD" : L"CFD", nullptr);
+    g_hKbHaptic = CreateWindowW(WC_COMBOBOXW, L"", cbs, X, 552, W, 200, hwnd, (HMENU)ID_KB_HAPTIC, nullptr, nullptr);
+    SetWindowTheme(g_hKbHaptic, g_pal.dark ? L"DarkMode_CFD" : L"CFD", nullptr);
     KbIconsFill();
+    KbPadFill();
     KbLoad();
     KbRefreshList();
     ListView_SetItemState(g_hKbList, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
@@ -371,7 +434,7 @@ static void KbUpdateVisibility(HWND hwnd)
 {
     bool on = g_tab == 5;
     if (!on) KbEndCapture(hwnd);
-    HWND c[] = { g_hKbList, g_hKbKey1, g_hKbKey2, g_hKbClear, g_hKbDefaults, g_hKbIcons };
+    HWND c[] = { g_hKbList, g_hKbKey1, g_hKbKey2, g_hKbClear, g_hKbDefaults, g_hKbIcons, g_hKbPadMode, g_hKbHaptic };
     for (HWND h : c) if (h) ShowWindow(h, on ? SW_SHOW : SW_HIDE);
     if (on) { KbLoad(); g_kbStatus = 0; KbApplyLanguage(); }
     InvalidateRect(g_hTabControls, nullptr, TRUE);
@@ -421,14 +484,16 @@ static void KbDrawPanel(HDC hdc)
     if (msg[0])
     {
         SetTextColor(hdc, col);
-        RECT m = { X, 470, X + W, 510 };
+        RECT m = { X, 596, X + W, 616 };
         DrawTextW(hdc, msg, -1, &m, DT_LEFT | DT_WORDBREAK);
     }
     SetTextColor(hdc, COLOR_TEXT_MUTED);
-    RECT note = { X, 516, X + W, 600 };
+    RECT note = { X, 620, X + W, UI_H - 4 };
     DrawTextW(hdc, KT(K_NOTE), -1, &note, DT_LEFT | DT_WORDBREAK);
     SetTextColor(hdc, COLOR_TEXT_PRIMARY);
     TextOutW(hdc, X, 406, KT(K_ICONS), (int)wcslen(KT(K_ICONS)));
+    TextOutW(hdc, X, 468, KT(K_PADMODE), (int)wcslen(KT(K_PADMODE)));
+    TextOutW(hdc, X, 530, KT(K_HAPTIC), (int)wcslen(KT(K_HAPTIC)));
 }
 
 static bool KbHandleCommand(HWND hwnd, int id, int code)
@@ -442,6 +507,24 @@ static bool KbHandleCommand(HWND hwnd, int id, int code)
         {
             int sel = (int)SendMessageW(g_hKbIcons, CB_GETCURSEL, 0, 0);
             if (sel >= 0 && sel < 3) WritePrivateProfileStringW(L"Input", L"ButtonIcons", kKbIconsIni[sel], KbIniPath().c_str());
+            g_kbStatus = 3;
+            KbInvalidatePanel(hwnd);
+        }
+        return true;
+    case ID_KB_PADMODE:
+        if (code == CBN_SELCHANGE)
+        {
+            int sel = (int)SendMessageW(g_hKbPadMode, CB_GETCURSEL, 0, 0);
+            if (sel >= 0 && sel < 3) WritePrivateProfileStringW(L"Input", L"PadMode", kKbPadModeIni[sel], KbIniPath().c_str());
+            g_kbStatus = 3;
+            KbInvalidatePanel(hwnd);
+        }
+        return true;
+    case ID_KB_HAPTIC:
+        if (code == CBN_SELCHANGE)
+        {
+            int sel = (int)SendMessageW(g_hKbHaptic, CB_GETCURSEL, 0, 0);
+            if (sel >= 0 && sel < 4) KbHapticSave(sel);
             g_kbStatus = 3;
             KbInvalidatePanel(hwnd);
         }

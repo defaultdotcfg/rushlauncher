@@ -6,7 +6,7 @@
 
 #define ID_GFX_COMBO0     1120   // .. ID_GFX_COMBO0 + GR_COUNT - 1
 
-enum GfxRow { GR_PRESET, GR_FPS, GR_RES, GR_UPSCALER, GR_SHADOWS, GR_FOG, GR_WORLD, GR_VEHICLES, GR_TESS, GR_LIGHTFX,
+enum GfxRow { GR_PRESET, GR_FPS, GR_RES, GR_UPSCALER, GR_UPSMODE, GR_SHARP, GR_SHADOWS, GR_FOG, GR_WORLD, GR_VEHICLES, GR_TESS, GR_LIGHTFX,
               GR_DEBRIS, GR_COUNT };
 
 struct GfxText { const wchar_t *t[3]; };   // pt, en, es
@@ -31,6 +31,16 @@ static const GfxText kGfxResVals[] = {
     { { L"150%", L"150%", L"150%" } }, { { L"200%", L"200%", L"200%" } } };
 static const GfxText kGfxUpscalerVals[] = { { { L"TAA", L"TAA", L"TAA" } }, { { L"FSR", L"FSR", L"FSR" } },
     { { L"DLSS", L"DLSS", L"DLSS" } } };
+// How the render size is chosen with FSR or DLSS (with TAA it is always the render resolution).
+static const GfxText kGfxUpsModeVals[] = {
+    { { L"Personalizado", L"Custom", L"Personalizado" } },
+    { { L"Ultra desempenho", L"Ultra performance", L"Ultrarrendimiento" } },
+    { { L"Desempenho", L"Performance", L"Rendimiento" } }, { { L"Equilibrado", L"Balanced", L"Equilibrado" } },
+    { { L"Qualidade", L"Quality", L"Calidad" } }, { { L"DLAA / AA nativo", L"DLAA / native AA", L"DLAA / AA nativo" } } };
+static const GfxText kGfxSharpVals[] = {
+    { { L"0%", L"0%", L"0%" } }, { { L"10%", L"10%", L"10%" } }, { { L"20%", L"20%", L"20%" } }, { { L"30%", L"30%", L"30%" } },
+    { { L"40%", L"40%", L"40%" } }, { { L"50%", L"50%", L"50%" } }, { { L"60%", L"60%", L"60%" } }, { { L"70%", L"70%", L"70%" } },
+    { { L"80%", L"80%", L"80%" } }, { { L"90%", L"90%", L"90%" } }, { { L"100%", L"100%", L"100%" } } };
 static const GfxText kGfxShadowVals[] = {
     { { L"Baixa", L"Low", L"Baja" } }, { { L"Média", L"Medium", L"Media" } }, { { L"Alta", L"High", L"Alta" } },
     { { L"Ultra", L"Ultra", L"Ultra" } } };
@@ -52,6 +62,8 @@ static const GfxRowDef kGfxRows[GR_COUNT] = {
     { { { L"Limite de quadros", L"Frame rate limit", L"Límite de FPS" } }, kGfxFpsVals, 8, -1 },
     { { { L"Resolução interna", L"Render resolution", L"Resolución interna" } }, kGfxResVals, 8, 0 },
     { { { L"Upscaler", L"Upscaler", L"Escalado" } }, kGfxUpscalerVals, 3, -1 },
+    { { { L"Modo do upscaler", L"Upscaler mode", L"Modo de escalado" } }, kGfxUpsModeVals, 6, -1 },
+    { { { L"Nitidez do FSR", L"FSR sharpness", L"Nitidez de FSR" } }, kGfxSharpVals, 11, -1 },
     { { { L"Sombras", L"Shadows", L"Sombras" } }, kGfxShadowVals, 4, 1 },
     { { { L"Névoa", L"Fog", L"Niebla" } }, kGfxFogVals, 3, 5 },
     { { { L"Detalhe do cenário", L"World detail", L"Detalle del escenario" } }, kGfxLodVals, 4, 2 },
@@ -82,6 +94,8 @@ static int GfxIndexFromConfig(int row)
     int v = 0;
     if (row == GR_PRESET) { for (int i = 0; i < kGfxPresetCount; ++i) if (kGfxPresetOrder[i] == g_config.gfxPreset) v = i; }
     else if (row == GR_UPSCALER) v = g_config.upscaler;
+    else if (row == GR_UPSMODE) v = g_config.upscalerMode;
+    else if (row == GR_SHARP) v = g_config.fsrSharpness / 10;
     else if (row == GR_FPS) { v = 1; for (int i = 0; i < (int)_countof(kGfxFps); ++i) if (kGfxFps[i] == g_config.fpsLimit) v = i; }
     else if (r.detail >= 0) v = g_config.gfxDetail[r.detail];
     return v >= 0 && v < r.count ? v : 0;
@@ -98,6 +112,17 @@ static void GfxCreateControls(HWND hwnd)
     }
 }
 
+// Rows that do not apply to the chosen upscaler are disabled, as in the game's GRAPHICS page.
+static void GfxEnableRows()
+{
+    if (!g_hGfxCombo[GR_SHARP]) return;
+    int ups = (int)SendMessageW(g_hGfxCombo[GR_UPSCALER], CB_GETCURSEL, 0, 0);
+    int mode = (int)SendMessageW(g_hGfxCombo[GR_UPSMODE], CB_GETCURSEL, 0, 0);
+    EnableWindow(g_hGfxCombo[GR_RES], ups == 0 || mode == 0);
+    EnableWindow(g_hGfxCombo[GR_UPSMODE], ups != 0);
+    EnableWindow(g_hGfxCombo[GR_SHARP], ups == 1);
+}
+
 // (Re)fills the combos in the launcher language; fromConfig = select the values in g_config, else keep the selection.
 static void GfxFill(bool fromConfig)
 {
@@ -112,6 +137,7 @@ static void GfxFill(bool fromConfig)
         SendMessageW(c, CB_SETCURSEL, sel, 0);
         SendMessageW(c, CB_SETITEMHEIGHT, (WPARAM)-1, 24);
     }
+    GfxEnableRows();
 }
 
 static void GfxReadIntoConfig()
@@ -124,6 +150,8 @@ static void GfxReadIntoConfig()
         if (i == GR_PRESET) g_config.gfxPreset = kGfxPresetOrder[v];
         else if (i == GR_FPS) g_config.fpsLimit = kGfxFps[v];
         else if (i == GR_UPSCALER) g_config.upscaler = v;
+        else if (i == GR_UPSMODE) g_config.upscalerMode = v;
+        else if (i == GR_SHARP) g_config.fsrSharpness = v * 10;
         else if (kGfxRows[i].detail >= 0) g_config.gfxDetail[kGfxRows[i].detail] = v;
     }
 }

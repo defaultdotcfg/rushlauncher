@@ -22,6 +22,8 @@ static const int kQuitIndex = kGameCount;
 static const char **g_keys = nullptr;   // the game's 8 text keys + ours
 static const char **g_pages = nullptr;  // the game's 8 page names + a placeholder (never opened)
 
+static bool g_seen = false;   // the main menu has been up (lan.inc shows its notices from then on)
+
 static bool IsMainMenu(const uint8_t *obj) { return obj && *(const char ***)(obj + 0x488) == g_keys; }
 
 // exe+0x35EF50, same logic, plus our entry
@@ -45,6 +47,7 @@ static PFN_Event g_trueEvent = nullptr;
 
 static void __cdecl HookEvent(uint8_t *page, void *table, int event, int index) {
   uint8_t *obj = *(uint8_t **)(page + 0x2D8);
+  if (IsMainMenu(obj)) g_seen = true;
   if (IsMainMenu(obj)) profsw::OnMainMenu();  // after a profile switch: the notice, once
   bool ours = IsMainMenu(obj) && index == kQuitIndex;
   if (ours && event == 3 && table == *(void **)(obj + 0x480)) {

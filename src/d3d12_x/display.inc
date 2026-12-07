@@ -114,7 +114,7 @@ static bool Background() {   // test runs (ONRUSH_NO_FOCUS): never move, reorder
 // Puts the window in `mode` (any thread: positions are applied by the window's own thread).
 static void Place(HWND hwnd, LONG mode) {
   if (!hwnd) return;
-  const UINT async = SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW;
+  const UINT async = SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_FRAMECHANGED | (g_showPending ? 0 : SWP_SHOWWINDOW);   // hidden until the first frame (see EnsureDesktopWindow)
   if ((GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION && !IsIconic(hwnd)) GetWindowRect(hwnd, &g_windowedRect);
   if (Background()) {
     log_line("[window] mode %ls (background test run: window left as it is)\r\n", kModeNames[mode]);
@@ -127,13 +127,13 @@ static void Place(HWND hwnd, LONG mode) {
   GetMonitorInfoW(mon, &mi);
   if (mode == M_WINDOWED) {
     RECT r = g_windowedRect.right > g_windowedRect.left ? g_windowedRect : DefaultWindowedRect(mi.rcWork);
-    SetWindowLongPtrW(hwnd, GWL_STYLE, kFramedStyle);
+    SetWindowLongPtrW(hwnd, GWL_STYLE, g_showPending ? (kFramedStyle & ~WS_VISIBLE) : kFramedStyle);
     SetWindowLongPtrW(hwnd, GWL_EXSTYLE, kFramedEx);
     SetWindowPos(hwnd, HWND_NOTOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, async);
     if (g_backdrop) ShowWindowAsync(g_backdrop, SW_HIDE);
   } else {
     RECT g = Fit(mi.rcMonitor);
-    SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+    SetWindowLongPtrW(hwnd, GWL_STYLE, g_showPending ? WS_POPUP : (WS_POPUP | WS_VISIBLE));
     SetWindowLongPtrW(hwnd, GWL_EXSTYLE, WS_EX_APPWINDOW);
     SetWindowPos(hwnd, mode == M_FULLSCREEN ? HWND_TOPMOST : HWND_NOTOPMOST, g.left, g.top, g.right - g.left,
                  g.bottom - g.top, async);

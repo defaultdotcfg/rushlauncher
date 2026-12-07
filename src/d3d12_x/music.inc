@@ -38,6 +38,7 @@ static uint8_t *g_exe = nullptr;
 // ---- playlist -----------------------------------------------------------------------------------
 struct Track {
   std::wstring path;
+  std::wstring title, artist;   // from the playlist's #ONRUSH line (the file's tags win on the overlay)
   std::string row;     // "ID_RL_TX_<TITLE>": the localiser hook returns the title (gfx_options.inc)
   bool exists = false; // file found (rows and playback only for these)
   volatile bool on = true;
@@ -83,15 +84,16 @@ static bool ReadLines(const wchar_t *path, std::vector<std::string> &lines) {
 static void LoadPlaylist() {
   std::vector<std::string> lines;
   if (!ReadLines(g_m3u, lines)) return;
-  std::wstring title;
+  std::wstring title, artist;
   bool off = false;
   for (const std::string &line : lines) {
     if (line.empty()) continue;
     if (line == "#ONRUSH-OFF") { off = true; continue; }
-    if (line.rfind("#ONRUSH:", 0) == 0) { std::wstring m = Wide(line.substr(8)); title = m.substr(0, m.find(L'\t')); continue; }
+    if (line.rfind("#ONRUSH:", 0) == 0) { std::wstring m = Wide(line.substr(8)); size_t tab = m.find(L'\t'); title = m.substr(0, tab); artist = tab == std::wstring::npos ? std::wstring() : m.substr(tab + 1); continue; }
     if (line[0] == '#') continue;
     Track t;
     t.path = Wide(line);
+    t.artist = artist;
     t.exists = GetFileAttributesW(t.path.c_str()) != INVALID_FILE_ATTRIBUTES;
     t.on = !off;
     if (title.empty()) {  // no metadata line: the file name without extension
@@ -103,9 +105,11 @@ static void LoadPlaylist() {
     std::wstring up(title.size() + 1, L'\0');
     int n = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_UPPERCASE, title.c_str(), (int)title.size(), &up[0], (int)up.size(), nullptr, nullptr, 0);
     up.resize(n > 0 ? n : 0);
+    t.title = title;
     t.row = "ID_RL_TX_" + Utf8(n > 0 ? up : title);
     g_tracks.push_back(t);
     title.clear();
+    artist.clear();
     off = false;
   }
 }
@@ -152,6 +156,8 @@ static volatile LONG g_state = kStateNone;
 static volatile LONG g_ducked = 0;
 static volatile float g_gameVolume = 1.0f;   // the game's Music_Volume (0..1)
 static HANDLE g_wake = nullptr;              // player thread: something changed
+static volatile LONG g_skipReq = 0;          // overlay/pad: go to the next track
+static bool g_skipOn = false;                // a playlist is running and the skip button is enabled
 static ULONGLONG g_t0 = 0;
 
 static bool Active() { return g_enabled && PlayableCount() > 0; }
@@ -339,6 +345,7 @@ static DWORD WINAPI PlayerThread(void *) {
       next = true;
       if (++failsInRow > (int)g_tracks.size()) { log_line("[music] no playable track\r\n"); failsInRow = 0; Sleep(2000); }
     }
+    if (InterlockedExchange(&g_skipReq, 0) && g_current >= 0 && want) { next = true; failsInRow = 0; }
     if (g_current >= 0 && !g_tracks[g_current].on) next = true;
     if (next) { engine->Pause(); engine->SetVolume(0.0); playing = false; g_current = -1; level = 0.0f; }
 
@@ -353,6 +360,7 @@ static DWORD WINAPI PlayerThread(void *) {
           level = 0.0f;
           engine->SetVolume(0.0);
           log_line("[music] playing %ls\r\n", g_tracks[t].path.c_str());
+          overlay::NowPlaying(g_tracks[t].path, g_tracks[t].title, g_tracks[t].artist);
         }
         freshNext = false;
       }
@@ -426,10 +434,13 @@ static void OnSong(float value, int, int index) {
   else if (g_wake) SetEvent(g_wake);
 }
 
+static void RememberPage(uint8_t *page) {
+  for (uint8_t *p : g_pages) if (p == page) return;
+  g_pages[(InterlockedIncrement(&g_pageNext) - 1) & 7] = page;
+}
+
 static void AddRows(uint8_t *page) {
-  bool known = false;
-  for (uint8_t *p : g_pages) known |= p == page;
-  if (!known) g_pages[(InterlockedIncrement(&g_pageNext) - 1) & 7] = page;
+  RememberPage(page);
   typedef void (*PFN_AddItem)(void *page, const MenuItem *item);
   PFN_AddItem add = (PFN_AddItem)(g_exe + 0x00340DB0);
   MenuItem it = {};
@@ -497,14 +508,16 @@ static void InsertCategory(uint8_t *page) {
 }
 
 // Options builder exe+0x354CB0(page): fills every category's rows. The playlist rows go to the new category
-// and to the end of the pause menu's list.
+// and, when the pause menu does not list the category (pause_options.inc), to the end of its single list.
 typedef void (*PFN_Build)(uint8_t *page);
 static PFN_Build g_trueBuild = nullptr;
 static void HookBuild(uint8_t *page) {
   InsertCategory(page);
   g_trueBuild(page);
-  if (uint8_t *c = FindCategory(page, kCatPlaylist)) AddRows(c);
-  if (uint8_t *c = FindCategory(page, kCatPause)) AddRows(c);
+  uint8_t *mine = FindCategory(page, kCatPlaylist);
+  if (mine) AddRows(mine);
+  if (!mine || !gfxopt::g_pauseCategories)
+    if (uint8_t *c = FindCategory(page, kCatPause)) AddRows(c);
 }
 
 // ---- install ------------------------------------------------------------------------------------
@@ -573,9 +586,21 @@ static void Install(HMODULE hExe) {
   }
 
   g_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  g_skipOn = true;
+  overlay::g_hintSkip = true;
+  {
+    wchar_t ini[MAX_PATH] = {};
+    if (GetEnvironmentVariableW(L"ONRUSH_INI", ini, MAX_PATH) && GetPrivateProfileIntW(L"Music", L"SkipWithL3", 1, ini) == 0) { g_skipOn = false; overlay::g_hintSkip = false; }
+  }
   HANDLE h = CreateThread(nullptr, 0, PlayerThread, nullptr, 0, nullptr);
   if (h) CloseHandle(h);
   log_line("[music] installed\r\n");
 }
 
+
+static void RequestSkip() { if (g_skipOn && g_wake) { InterlockedExchange(&g_skipReq, 1); SetEvent(g_wake); } }
+
 }  // namespace music
+
+// Pad: L3 (left stick click) skips the song while the playlist plays (called by PollInput on the press).
+static void MusicPadSkip() { music::RequestSkip(); }

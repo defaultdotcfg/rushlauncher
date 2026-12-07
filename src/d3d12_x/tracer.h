@@ -29,13 +29,14 @@ static void TraceWriteByte(uint8_t *addr, uint8_t v) {
 
 // ONRUSH_WATCH="RVA:off" (hex): when the traced site RVA is hit, arm a hardware write watchpoint
 // (DR0, 8 bytes) on [RSP+off] for that thread; every write logs the writer (exe-relative) and value.
-static uint32_t g_watchRva = 0; static uint32_t g_watchOff = 0; static volatile LONG g_watchHits = 0;
+static uint32_t g_watchRva = 0; static uint32_t g_watchOff = 0; static volatile LONG g_watchHits = 0; static int g_watchReg = 0;   // 0 rsp, 1 rcx, 2 rdx (ONRUSH_WATCH="RVA:off:rcx|rdx")
 static void InstallWatchEnv() {
   char w[64] = {};
   if (GetEnvironmentVariableA("ONRUSH_WATCH", w, sizeof(w)) && w[0]) {
     char *colon = strchr(w, ':');
     g_watchRva = (uint32_t)strtoul(w, nullptr, 16);
     g_watchOff = colon ? (uint32_t)strtoul(colon + 1, nullptr, 16) : 0;
+    if (strstr(w, ":rcx")) g_watchReg = 1; else if (strstr(w, ":rdx")) g_watchReg = 2;
     log_line("[watch] on exe+0x%X -> [rsp+0x%X]\r\n", g_watchRva, g_watchOff);
   }
 }
@@ -111,6 +112,17 @@ static bool HandleTraceException(PEXCEPTION_POINTERS pEx) {
           log_line("%s\r\n", dump);
         }
       }
+      { static long s_ro = -2; if (s_ro == -2) { char rb_[16] = {}; s_ro = GetEnvironmentVariableA("ONRUSH_TRACE_RCXOFF", rb_, sizeof(rb_)) > 0 ? (long)strtoul(rb_, nullptr, 16) : -1; }
+        if ((n % 64) == 1 && s_ro >= 0 && c->Rcx > 0x10000 && c->Rcx < 0x00007FFFFFFE0000ULL) {   // dev diag: 8 dwords at rcx+off, every 64th hit
+          uint32_t d[8] = {}; __try { memcpy(d, (const void*)(c->Rcx + (uint64_t)s_ro), 32); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+          char b_[200]; sprintf_s(b_, "[trace]   #%ld exe+0x%X rcx=%llX rdi=%llX rsi=%llX rcx+0x%lX: %08X %08X %08X %08X %08X %08X %08X %08X", (long)n, t.rva, (unsigned long long)c->Rcx, (unsigned long long)c->Rdi, (unsigned long long)c->Rsi, s_ro, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]); log_line("%s\r\n", b_); } }
+      { static char s_ro2[128] = {}; static int s_ro2i = -1; if (s_ro2i < 0) s_ro2i = (int)GetEnvironmentVariableA("ONRUSH_TRACE_REGOFF", s_ro2, sizeof(s_ro2));   // dev diag: "rax:3e0,rsi:78" -> 4 dwords at reg+off
+        if (s_ro2i > 0 && n <= g_traceMax) { char b_[400]; int o_ = sprintf_s(b_, "[trace]   #%ld exe+0x%X", (long)n, t.rva); const char* p_ = s_ro2;
+          while (*p_ && o_ < 330) { char rn_[4] = {}; int k_ = 0; while (*p_ && *p_ != ':' && k_ < 3) rn_[k_++] = *p_++; if (*p_ == ':') ++p_; unsigned long off_ = strtoul(p_, (char**)&p_, 16); if (*p_ == ',') ++p_;
+            uint64_t rv_ = !strcmp(rn_, "rax") ? c->Rax : !strcmp(rn_, "rbx") ? c->Rbx : !strcmp(rn_, "rcx") ? c->Rcx : !strcmp(rn_, "rdx") ? c->Rdx : !strcmp(rn_, "rsi") ? c->Rsi : !strcmp(rn_, "rdi") ? c->Rdi : !strcmp(rn_, "r15") ? c->R15 : !strcmp(rn_, "r14") ? c->R14 : 0;
+            uint32_t d_[4] = { 0xDEADDEAD, 0, 0, 0 }; if (rv_ > 0x10000 && rv_ < 0x00007FFFFFFE0000ULL) { __try { memcpy(d_, (const void*)(rv_ + off_), 16); } __except (EXCEPTION_EXECUTE_HANDLER) {} }
+            o_ += sprintf_s(b_ + o_, sizeof(b_) - o_, " %s=%llX+%lX: %08X %08X %08X %08X", rn_, (unsigned long long)rv_, off_, d_[0], d_[1], d_[2], d_[3]); }
+          log_line("%s\r\n", b_); } }
       if (n <= g_traceMax && GetEnvironmentVariableA("ONRUSH_TRACE_DEEP", nullptr, 0) > 0) {
         // two-level dump of what rcx points to (find shader bytecode pointers inside an object)
         uintptr_t v = (uintptr_t)c->Rcx;
@@ -127,7 +139,7 @@ static bool HandleTraceException(PEXCEPTION_POINTERS pEx) {
         }
       }
       if (g_watchRva && t.rva == g_watchRva) {
-        c->Dr0 = c->Rsp + g_watchOff;
+        c->Dr0 = (g_watchReg == 1 ? c->Rcx : g_watchReg == 2 ? c->Rdx : c->Rsp) + g_watchOff;
         c->Dr7 = (c->Dr7 & ~0xF0003ull) | 0x1ull | (0x1ull << 16) | (0x3ull << 18);  // L0, write, 8 bytes
         log_line("[watch] armed DR0=%llX (tid=%lu)\r\n", (unsigned long long)c->Dr0, GetCurrentThreadId());
       }

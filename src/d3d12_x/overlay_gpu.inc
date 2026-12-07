@@ -1,0 +1,303 @@
+// Draws the overlay card (overlay.inc) into the game's back buffer, right before Present, so it is part of
+// the game's picture (captures, recordings, any window mode) and not a window over it.
+//
+// The card is a premultiplied BGRA bitmap the overlay thread renders with GDI+ (overlay::g_fPx). Here it is
+// uploaded to a small texture when it changes (rarely: once per card) and drawn as one alpha-blended quad
+// with its own root signature / pipeline on the direct queue. Own command lists and allocators: nothing of
+// the game's state is touched. The back buffer goes to RENDER_TARGET for the draw and ends in PRESENT.
+namespace ovg {
+static LONG g_stageN = 0;
+#define STAGE(msg) do { } while (0)
+
+static bool g_failed = false;
+static ID3D12RootSignature *g_rs = nullptr;
+static ID3D12PipelineState *g_pso = nullptr;
+static DXGI_FORMAT g_psoFmt = DXGI_FORMAT_UNKNOWN;
+static ID3D12DescriptorHeap *g_srvHeap = nullptr, *g_rtvHeap = nullptr;
+static ID3D12Resource *g_tex = nullptr, *g_up = nullptr;
+static int g_texW = 0, g_texH = 0;
+static D3D12_RESOURCE_STATES g_texState = D3D12_RESOURCE_STATE_COPY_DEST;
+static ID3D12CommandAllocator *g_alloc[4] = {};
+static ID3D12GraphicsCommandList *g_cl = nullptr;
+static ID3D12Fence *g_fence = nullptr;
+static HANDLE g_ev = nullptr;
+static UINT64 g_fv = 0, g_allocFv[4] = {};
+static UINT g_ring = 0;
+static LONG g_uploadedGen = -1;
+static UINT g_rtvInc = 0;
+
+static const char kHlsl[] = R"HLSL(
+cbuffer C : register(b0) { float4 rect; float alpha; };
+Texture2D T : register(t0);
+SamplerState S : register(s0);
+struct V { float4 p : SV_Position; float2 uv : TEXCOORD0; };
+V VS(uint id : SV_VertexID) {
+  float2 u = float2(id & 1, id >> 1);
+  V o; o.uv = u;
+  float2 p = lerp(rect.xy, rect.zw, u);
+  o.p = float4(p.x, p.y, 0, 1);
+  return o;
+}
+float4 PS(V i) : SV_Target { return T.Sample(S, i.uv) * alpha; }
+)HLSL";
+
+// The bridge patches descriptor-heap vtables to the Durango ABI (handle returned in RAX, no hidden struct pointer).
+static D3D12_CPU_DESCRIPTOR_HANDLE HeapCpu(ID3D12DescriptorHeap *h) {
+  typedef UINT64 (STDMETHODCALLTYPE *F)(void *);
+  D3D12_CPU_DESCRIPTOR_HANDLE r; r.ptr = (SIZE_T)((F)(*(void ***)h)[9])(h); return r;
+}
+static D3D12_GPU_DESCRIPTOR_HANDLE HeapGpu(ID3D12DescriptorHeap *h) {
+  typedef UINT64 (STDMETHODCALLTYPE *F)(void *);
+  D3D12_GPU_DESCRIPTOR_HANDLE r; r.ptr = ((F)(*(void ***)h)[10])(h); return r;
+}
+
+static void WaitFence(UINT64 v) {
+  if (!g_fence || g_fence->GetCompletedValue() >= v) return;
+  g_fence->SetEventOnCompletion(v, g_ev);
+  WaitForSingleObject(g_ev, 2000);
+}
+
+static bool Init(DXGI_FORMAT fmt) {
+  ID3D12Device *dev = g_pMainDevice;
+  if (!dev) return false;
+  if (!g_cl) {
+    for (int i = 0; i < 4; ++i)
+      if (FAILED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, __uuidof(ID3D12CommandAllocator), (void **)&g_alloc[i]))) return false;
+    if (FAILED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, g_alloc[0], nullptr, __uuidof(ID3D12GraphicsCommandList), (void **)&g_cl))) return false;
+    g_cl->Close();
+    if (FAILED(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), (void **)&g_fence))) return false;
+    g_ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    D3D12_DESCRIPTOR_HEAP_DESC hd = {};
+    hd.NumDescriptors = 1;
+    hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+    hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    if (FAILED(dev->CreateDescriptorHeap(&hd, __uuidof(ID3D12DescriptorHeap), (void **)&g_srvHeap))) return false;
+    hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+    hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
+    if (FAILED(dev->CreateDescriptorHeap(&hd, __uuidof(ID3D12DescriptorHeap), (void **)&g_rtvHeap))) return false;
+
+    D3D12_DESCRIPTOR_RANGE range = {};
+    range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    range.NumDescriptors = 1;
+    D3D12_ROOT_PARAMETER rp[2] = {};
+    rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    rp[0].Constants.Num32BitValues = 5;
+    rp[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    rp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    rp[1].DescriptorTable.NumDescriptorRanges = 1;
+    rp[1].DescriptorTable.pDescriptorRanges = &range;
+    rp[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    D3D12_STATIC_SAMPLER_DESC ss = {};
+    ss.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    ss.AddressU = ss.AddressV = ss.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    ss.MaxLOD = D3D12_FLOAT32_MAX;
+    ss.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    D3D12_ROOT_SIGNATURE_DESC rd = {};
+    rd.NumParameters = 2;
+    rd.pParameters = rp;
+    rd.NumStaticSamplers = 1;
+    rd.pStaticSamplers = &ss;
+    ID3DBlob *sig = nullptr, *err = nullptr;
+    HRESULT hr = D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err);
+    if (SUCCEEDED(hr)) hr = dev->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(), __uuidof(ID3D12RootSignature), (void **)&g_rs);
+    if (sig) sig->Release();
+    if (err) err->Release();
+    if (FAILED(hr)) { log_line("[ovg] root signature failed 0x%08lX\r\n", (unsigned long)hr); return false; }
+    g_rtvInc = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+  }
+  if (!g_pso || g_psoFmt != fmt) {
+    if (g_pso) { g_pso->Release(); g_pso = nullptr; }
+    ID3DBlob *vs = nullptr, *ps = nullptr;
+    ID3DBlob *e1 = nullptr;
+    EnsureD3DCompilerLoaded();
+    if (!g_pfnD3DCompile) { log_line("[ovg] no shader compiler\r\n"); return false; }
+    HRESULT h1 = g_pfnD3DCompile(kHlsl, sizeof(kHlsl) - 1, "ovg", nullptr, nullptr, "VS", "vs_5_0", 0, 0, &vs, &e1);
+    if (e1) { e1->Release(); e1 = nullptr; }
+    HRESULT h2 = g_pfnD3DCompile(kHlsl, sizeof(kHlsl) - 1, "ovg", nullptr, nullptr, "PS", "ps_5_0", 0, 0, &ps, &e1);
+    if (e1) e1->Release();
+    if (FAILED(h1) || FAILED(h2)) { log_line("[ovg] shader compile failed\r\n"); if (vs) vs->Release(); if (ps) ps->Release(); return false; }
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC pd = {};
+    pd.pRootSignature = g_rs;
+    pd.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
+    pd.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
+    pd.BlendState.RenderTarget[0].BlendEnable = TRUE;
+    pd.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE;
+    pd.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+    pd.BlendState.RenderTarget[0].BlendOp = D3D12_BLEND_OP_ADD;
+    pd.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
+    pd.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+    pd.BlendState.RenderTarget[0].BlendOpAlpha = D3D12_BLEND_OP_ADD;
+    pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    pd.SampleMask = UINT_MAX;
+    pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    pd.RasterizerState.DepthClipEnable = TRUE;
+    pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    pd.NumRenderTargets = 1;
+    pd.RTVFormats[0] = fmt;
+    pd.SampleDesc.Count = 1;
+    HRESULT hr = dev->CreateGraphicsPipelineState(&pd, __uuidof(ID3D12PipelineState), (void **)&g_pso);
+    vs->Release();
+    ps->Release();
+    if (FAILED(hr)) { log_line("[ovg] pipeline failed 0x%08lX\r\n", (unsigned long)hr); return false; }
+    g_psoFmt = fmt;
+    log_line("[ovg] ready (format %d)\r\n", (int)fmt);
+  }
+  return true;
+}
+
+// Texture + upload buffer for a w x h card (GPU idle first: the old ones may still be in use).
+static bool EnsureTexture(int w, int h) {
+  if (g_tex && g_texW == w && g_texH == h) return true;
+  WaitFence(g_fv);
+  if (g_tex) { g_tex->Release(); g_tex = nullptr; }
+  if (g_up) { g_up->Release(); g_up = nullptr; }
+  ID3D12Device *dev = g_pMainDevice;
+  D3D12_HEAP_PROPERTIES hp = {};
+  hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+  D3D12_RESOURCE_DESC rd = {};
+  rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+  rd.Width = w; rd.Height = h; rd.DepthOrArraySize = 1; rd.MipLevels = 1;
+  rd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  rd.SampleDesc.Count = 1;
+  rd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+  if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, __uuidof(ID3D12Resource), (void **)&g_tex))) return false;
+  STAGE("tex-created");
+  g_texState = D3D12_RESOURCE_STATE_COPY_DEST;
+  UINT64 total = 0;
+  dev->GetCopyableFootprints(&rd, 0, 1, 0, nullptr, nullptr, nullptr, &total);
+  STAGE("footprints");
+  hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+  D3D12_RESOURCE_DESC bd = {};
+  bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+  bd.Width = total; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
+  bd.SampleDesc.Count = 1;
+  bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+  if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, __uuidof(ID3D12Resource), (void **)&g_up))) return false;
+  STAGE("upload-created");
+  D3D12_SHADER_RESOURCE_VIEW_DESC sv = {};
+  sv.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+  sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+  sv.Texture2D.MipLevels = 1;
+  D3D12_CPU_DESCRIPTOR_HANDLE sc = HeapCpu(g_srvHeap);
+  dev->CreateShaderResourceView(g_tex, &sv, sc);
+  STAGE("srv-created");
+  g_texW = w; g_texH = h;
+  g_uploadedGen = -1;
+  return true;
+}
+
+static D3D12_RESOURCE_BARRIER Trans(ID3D12Resource *r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
+  D3D12_RESOURCE_BARRIER x = {};
+  x.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+  x.Transition.pResource = r;
+  x.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+  x.Transition.StateBefore = a;
+  x.Transition.StateAfter = b;
+  return x;
+}
+
+// Called every frame right before Present. Draws the card when one is up; the back buffer is then left in
+// PRESENT state (and tracked as such).
+static void Draw(ID3D12Resource *bb) {
+  if (!bb || !g_pMainDevice || !g_pDirectCommandQueue) return;
+  D3D12_RESOURCE_DESC bdsc = {};
+  if (!SafeGetResourceDesc(bb, &bdsc)) return;
+  overlay::g_bbW = (LONG)bdsc.Width;
+  overlay::g_bbH = (LONG)bdsc.Height;
+  if (!overlay::g_vis || g_failed) return;
+
+  DXGI_FORMAT fmt = bdsc.Format;
+  if (fmt == DXGI_FORMAT_R8G8B8A8_TYPELESS) fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+  else if (fmt == DXGI_FORMAT_B8G8R8A8_TYPELESS) fmt = DXGI_FORMAT_B8G8R8A8_UNORM;
+  else if (fmt == DXGI_FORMAT_R10G10B10A2_TYPELESS) fmt = DXGI_FORMAT_R10G10B10A2_UNORM;
+  if (!Init(fmt)) { g_failed = true; log_line("[ovg] init failed; the card will not be drawn in the game\r\n"); return; }
+
+  // current card pixels
+  int cx, cy, cw, ch;
+  LONG gen;
+  const uint32_t *px = nullptr;
+  std::vector<uint32_t> copy;
+  AcquireSRWLockShared(&overlay::g_fLock);
+  cw = overlay::g_fW; ch = overlay::g_fH; cx = overlay::g_fX; cy = overlay::g_fY; gen = overlay::g_fGen;
+  const bool newPixels = gen != g_uploadedGen || !g_tex || g_texW != cw || g_texH != ch;
+  if (newPixels && cw > 0 && ch > 0) copy = overlay::g_fPx;
+  ReleaseSRWLockShared(&overlay::g_fLock);
+  if (cw <= 0 || ch <= 0) return;
+  if (newPixels && copy.size() < (size_t)cw * ch) return;
+  px = copy.data();
+
+  STAGE("tex");
+  if (newPixels && !EnsureTexture(cw, ch)) { g_failed = true; return; }
+  STAGE("alloc");
+  const UINT slot = g_ring++ & 3;
+  WaitFence(g_allocFv[slot]);
+  if (FAILED(g_alloc[slot]->Reset()) || FAILED(g_cl->Reset(g_alloc[slot], nullptr))) { g_failed = true; return; }
+
+  STAGE("upload");
+  if (newPixels) {
+    WaitFence(g_fv);   // nothing of the GPU may still read the upload buffer
+    D3D12_RESOURCE_DESC td = g_tex->GetDesc();
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp = {};
+    UINT rows = 0;
+    UINT64 rowSize = 0, total = 0;
+    g_pMainDevice->GetCopyableFootprints(&td, 0, 1, 0, &fp, &rows, &rowSize, &total);
+    uint8_t *mapped = nullptr;
+    D3D12_RANGE none = {0, 0};
+    if (FAILED(g_up->Map(0, &none, (void **)&mapped)) || !mapped) { g_cl->Close(); return; }
+    for (int y = 0; y < ch; ++y) memcpy(mapped + fp.Footprint.RowPitch * (size_t)y, px + (size_t)cw * y, (size_t)cw * 4);
+    D3D12_RANGE wr = {0, (SIZE_T)total};
+    g_up->Unmap(0, &wr);
+    if (g_texState != D3D12_RESOURCE_STATE_COPY_DEST) { D3D12_RESOURCE_BARRIER b = Trans(g_tex, g_texState, D3D12_RESOURCE_STATE_COPY_DEST); g_cl->ResourceBarrier(1, &b); }
+    D3D12_TEXTURE_COPY_LOCATION dst = {}, src = {};
+    dst.pResource = g_tex; dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; dst.SubresourceIndex = 0;
+    src.pResource = g_up; src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; src.PlacedFootprint = fp;
+    g_cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    D3D12_RESOURCE_BARRIER b = Trans(g_tex, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    g_cl->ResourceBarrier(1, &b);
+    g_texState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    g_uploadedGen = gen;
+  }
+
+  STAGE("rt");
+  const D3D12_RESOURCE_STATES st = GetTrackedResourceState(bb, D3D12_RESOURCE_STATE_PRESENT);
+  if (st != D3D12_RESOURCE_STATE_RENDER_TARGET) { D3D12_RESOURCE_BARRIER b = Trans(bb, st, D3D12_RESOURCE_STATE_RENDER_TARGET); g_cl->ResourceBarrier(1, &b); }
+  STAGE("rtv");
+  D3D12_RENDER_TARGET_VIEW_DESC rv = {};
+  rv.Format = fmt;
+  rv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+  D3D12_CPU_DESCRIPTOR_HANDLE rtv = HeapCpu(g_rtvHeap);
+  g_pMainDevice->CreateRenderTargetView(bb, &rv, rtv);
+  const float W = (float)bdsc.Width, H = (float)bdsc.Height;
+  float c[5] = {(float)cx / W * 2.0f - 1.0f, 1.0f - (float)cy / H * 2.0f, (float)(cx + cw) / W * 2.0f - 1.0f, 1.0f - (float)(cy + ch) / H * 2.0f,
+                (float)overlay::g_fAlpha / 255.0f};
+  D3D12_VIEWPORT vp = {0, 0, W, H, 0, 1};
+  D3D12_RECT sc = {0, 0, (LONG)bdsc.Width, (LONG)bdsc.Height};
+  STAGE("setrt");
+  g_cl->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+  g_cl->RSSetViewports(1, &vp);
+  g_cl->RSSetScissorRects(1, &sc);
+  STAGE("rs");
+  g_cl->SetGraphicsRootSignature(g_rs);
+  g_cl->SetPipelineState(g_pso);
+  ID3D12DescriptorHeap *heaps[] = {g_srvHeap};
+  g_cl->SetDescriptorHeaps(1, heaps);
+  STAGE("consts");
+  g_cl->SetGraphicsRoot32BitConstants(0, 5, c, 0);
+  g_cl->SetGraphicsRootDescriptorTable(1, HeapGpu(g_srvHeap));
+  g_cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+  STAGE("draw");
+  g_cl->DrawInstanced(4, 1, 0, 0);
+  { D3D12_RESOURCE_BARRIER b = Trans(bb, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT); g_cl->ResourceBarrier(1, &b); }
+  if (FAILED(g_cl->Close())) { g_failed = true; return; }
+  STAGE("exec");
+  ID3D12CommandList *lists[] = {g_cl};
+  g_pDirectCommandQueue->ExecuteCommandLists(1, lists);
+  g_pDirectCommandQueue->Signal(g_fence, ++g_fv);
+  g_allocFv[slot] = g_fv;
+  STAGE("done");
+  TrackResourceState(bb, D3D12_RESOURCE_STATE_PRESENT);
+}
+
+}  // namespace ovg

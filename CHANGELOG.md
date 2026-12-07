@@ -1,5 +1,22 @@
 # Changelog
 
+## Próxima versão
+
+### Novidades
+- **Cartões desenhados dentro do jogo (novo):** os cartões de conquista e de música agora são desenhados direto na imagem do jogo, antes de ela ir para a tela, em vez de uma janela por cima. Aparecem em qualquer modo (janela, sem bordas, tela cheia), saem em capturas/gravações e não brigam com outros programas. `[Overlay] InGame=0` volta para o modo janela. Posição padrão: canto inferior esquerdo, logo acima dos botões do menu (`[Overlay] Corner` muda).
+- **Conquistas do jogo em notificação (novo):** quando o jogo desbloqueia uma conquista, aparece um cartão no canto da tela com o ícone, o nome e a descrição (no idioma do Windows quando o jogo tem a tradução). Cada conquista é avisada uma vez (`ach_seen.txt` ao lado do jogo guarda as já mostradas).
+- **Trilha original no cartão "Tocando agora" (novo):** com a música do jogo, o cartão mostra a música licenciada que começa a tocar (artista e título). `[Overlay] GameMusic=0` desliga.
+- **Cartão "Tocando agora" (novo):** com a sua playlist ativa, cada música nova mostra no canto da tela um cartão com capa, título, artista e álbum (lidos das tags do arquivo). **L3** (clique do analógico esquerdo) ou **F8** no teclado pula para a próxima música; o cartão mostra a dica "L3 / F8 • próxima" no canto inferior direito. Opções no `onrush.ini`: `[Overlay] Enabled`, `Corner` (TopRight, TopLeft, BottomRight, BottomLeft), `Scale`, `Seconds`; `[Music] SkipWithL3=0` desliga o L3.
+- **Jogar com amigos (novo):** a aba **Online** do launcher cria uma sala ou entra na sala de um amigo, de um PC para o outro. Com todos na sala, o anfitrião começa a corrida em **Jogo personalizado** e os outros vão junto.
+- A aba mostra as salas abertas na sua rede e o endereço para passar aos amigos. Quem chega no meio de uma corrida entra quando ela acabar.
+- **DualSense (PS5) direto por USB:** o jogo lê o controle sem precisar de Steam Input ou DS4Windows. Se o controle já aparece como Xbox (XInput), ele continua sendo usado assim.
+- **Feedback háptico separado por família de controle:** no DualSense, vibração dos gatilhos a partir dos valores que o jogo envia; nos controles Xbox com motores nos gatilhos (Series, GameSir G7 Pro etc.), vibração dos gatilhos pelo Windows. Cada um liga e desliga sozinho na aba **Controles**.
+- **Ícones dos botões automáticos durante o jogo:** com a opção Automático, os ícones trocam entre Xbox e PlayStation conforme o controle em uso (inclusive ao trocar de controle com o jogo aberto). A opção fixa continua disponível.
+- Nova opção **Leitura do controle** na aba Controles (Automático, só XInput ou só HID direto).
+
+### Correções
+- **Tela branca ao abrir o jogo:** a janela só aparece quando o primeiro quadro está pronto (antes ficava branca por alguns segundos durante o carregamento).
+
 ## v0.3.3 — pinturas de console, ícones de PlayStation e correções
 
 **Como atualizar:** o próprio launcher oferece a atualização. Também dá para descompactar este zip por cima da pasta atual.
