@@ -169,6 +169,8 @@ A aba **Perfis** cria, renomeia e exclui perfis (o nome do perfil é o nome do j
 
 **A preparação de shaders vai rodar toda vez?** Não. Ela roda na primeira vez, quando os pacotes do jogo mudam ou quando uma versão nova do launcher traz um tradutor corrigido. Nos outros casos, o JOGAR abre o jogo em cerca de 1 segundo.
 
+**Placa de vídeo AMD: flashes, imagem corrompida ou tela branca.** É um problema conhecido em algumas placas AMD (em qualquer versão do driver) e a investigação continua. **Quem usa placa AMD: continue mandando os logs!** Em cada versão nova, abra uma [issue](https://github.com/defaultdotcfg/rushlauncher/issues) com o relatório de **Ver log > Gerar relatório**. Cada log ajuda a achar a causa.
+
 **Partes da imagem estão erradas ou faltando.** Alguns efeitos ainda não são traduzidos corretamente (veja [Próximos passos](#próximos-passos)). Reporte com uma captura: **F11** salva 12 quadros seguidos.
 
 | O quê | Onde fica (pasta do launcher) |
@@ -247,6 +249,8 @@ Para traduzir os shaders sem o launcher (com Python e o Windows SDK): `python sc
 | SlimEra (XWine1) | Base de `src/kernelx`, `src/combase` e `src/EtwPlus` | MIT |
 | [DirectXShaderCompiler](https://github.com/microsoft/DirectXShaderCompiler) | Compila os shaders traduzidos (vai no zip, em `translator\`) | NCSA + MIT; `dxil.dll` sob a licença da Microsoft que acompanha o DXC |
 | [Python](https://www.python.org) e [PyInstaller](https://pyinstaller.org) | Executam o tradutor empacotado | PSF; bootloader GPL com exceção |
+
+Obrigado ao **fabioap-cpu** pelo relatório de AMD que ajuda a investigar os problemas gráficos dessas placas.
 
 Os textos das licenças estão em `licenses\` e, no zip, em `translator\licenses\`. Detalhes em [THIRD_PARTY.md](THIRD_PARTY.md).
 

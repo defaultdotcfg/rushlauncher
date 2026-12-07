@@ -1,6 +1,8 @@
 # Changelog
 
-## Próxima versão
+## v0.4.0 — avisos dentro do jogo, conquistas, DualSense e jogar com amigos
+
+**Como atualizar:** o próprio launcher oferece a atualização. Também dá para descompactar este zip por cima da pasta atual.
 
 ### Novidades
 - **Cartões desenhados dentro do jogo (novo):** os cartões de conquista e de música agora são desenhados direto na imagem do jogo, antes de ela ir para a tela, em vez de uma janela por cima. Aparecem em qualquer modo (janela, sem bordas, tela cheia), saem em capturas/gravações e não brigam com outros programas. `[Overlay] InGame=0` volta para o modo janela. Posição padrão: canto inferior esquerdo, logo acima dos botões do menu (`[Overlay] Corner` muda).
@@ -10,12 +12,21 @@
 - **Jogar com amigos (novo):** a aba **Online** do launcher cria uma sala ou entra na sala de um amigo, de um PC para o outro. Com todos na sala, o anfitrião começa a corrida em **Jogo personalizado** e os outros vão junto.
 - A aba mostra as salas abertas na sua rede e o endereço para passar aos amigos. Quem chega no meio de uma corrida entra quando ela acabar.
 - **DualSense (PS5) direto por USB:** o jogo lê o controle sem precisar de Steam Input ou DS4Windows. Se o controle já aparece como Xbox (XInput), ele continua sendo usado assim.
-- **Feedback háptico separado por família de controle:** no DualSense, vibração dos gatilhos a partir dos valores que o jogo envia; nos controles Xbox com motores nos gatilhos (Series, GameSir G7 Pro etc.), vibração dos gatilhos pelo Windows. Cada um liga e desliga sozinho na aba **Controles**.
+- **Vibração do controle:** DualSense e controles Xbox usam a vibração comum (motores), como antes. A vibração dos gatilhos ficou de fora desta versão (a opção foi escondida na aba **Controles**) e volta refinada numa próxima versão.
 - **Ícones dos botões automáticos durante o jogo:** com a opção Automático, os ícones trocam entre Xbox e PlayStation conforme o controle em uso (inclusive ao trocar de controle com o jogo aberto). A opção fixa continua disponível.
 - Nova opção **Leitura do controle** na aba Controles (Automático, só XInput ou só HID direto).
 
 ### Correções
+- **Cache de pipelines:** em placas AMD o jogo mantém a biblioteca de pipelines do próprio jogo e se recupera de carregamentos lentos.
 - **Tela branca ao abrir o jogo:** a janela só aparece quando o primeiro quadro está pronto (antes ficava branca por alguns segundos durante o carregamento).
+
+### Agradecimentos
+- Ao **fabioap-cpu**, pela contribuição: o relatório de uma Radeon RX 6800 XT (issue #14) ajuda a investigar os problemas gráficos das placas AMD.
+
+### Problemas conhecidos
+- **Placas AMD:** em algumas placas AMD ainda aparecem flashes de imagem, gráficos corrompidos ou tela branca durante as corridas, em qualquer versão do driver. A investigação continua.
+  - **Quem usa placa AMD: continue mandando os logs!** Em cada versão nova, abra uma [issue](https://github.com/defaultdotcfg/rushlauncher/issues) com o relatório gerado em **Ver log > Gerar relatório** (logs, configurações e capturas F11). Todo log de AMD ajuda a achar a causa.
+- A vibração dos gatilhos (DualSense e Xbox) está desligada e escondida; será refinada numa próxima versão.
 
 ## v0.3.3 — pinturas de console, ícones de PlayStation e correções
 

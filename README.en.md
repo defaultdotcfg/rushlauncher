@@ -196,6 +196,10 @@ Yes, after applying the 1.80.100.100 patch. The launcher handles this automatica
 
 No. It runs the first time, whenever the game packages change, or when a new launcher version includes a corrected translator. Otherwise, clicking **PLAY** launches the game in about one second.
 
+**AMD graphics card: flashing, corrupted image or white screen.**
+
+This is a known problem on some AMD cards (on any driver version) and the investigation continues. **If you use an AMD card, please keep sending logs!** With every new version, open an [issue](https://github.com/defaultdotcfg/rushlauncher/issues) with the report from **View log > Generate report**. Every log helps find the cause.
+
 **Some visual elements are missing or rendered incorrectly.**
 
 Some graphical effects are not yet translated correctly (see the [Roadmap](#roadmap)). If you encounter a visual issue, press **F11** to save 12 consecutive frames.
@@ -286,6 +290,8 @@ python scripts\translator\translate_all.py <game folder>
 | SlimEra (XWine1) | Base for `src/kernelx`, `src/combase`, and `src/EtwPlus` | MIT |
 | [DirectXShaderCompiler](https://github.com/microsoft/DirectXShaderCompiler) | Compiles translated shaders (included in the ZIP under `translator\`) | NCSA + MIT; `dxil.dll` is covered by the Microsoft license distributed with DXC |
 | [Python](https://www.python.org) and [PyInstaller](https://pyinstaller.org) | Run the packaged translator | PSF; GPL bootloader exception |
+
+Thanks to **fabioap-cpu** for the AMD report that helps investigate the graphics problems on those cards.
 
 License texts are located in `licenses\` and, in the ZIP archive, in `translator\licenses\`.
 

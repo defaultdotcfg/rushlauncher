@@ -9,6 +9,7 @@
 // Settings (onrush.ini [Input], path in ONRUSH_INI, written by the launcher's "Controles" tab):
 //   PadMode            = Auto | XInput | HID     (Auto: XInput first, then the DualSense over HID)
 //   DualSenseHaptics   = 1/0   motors of the DualSense
+//   TriggerHaptics     = 1/0   (default 0) enables the three trigger effects below; experimental
 //   DualSenseTriggerFx = 1/0   trigger vibration on the DualSense, from the game's trigger levels
 //   DualSenseResistance= 1/0   light resistance on the DualSense right trigger (throttle feel)
 //   XboxTriggerRumble  = 1/0   trigger motors of Xbox pads (Windows.Gaming.Input)
@@ -23,7 +24,7 @@ static void RuntimeButtonIcons(bool ps);               // defined next to PatchB
 
 struct PadCfg {
   int mode = 0;                 // 0 auto, 1 XInput only, 2 HID only
-  bool dsHaptics = true, dsTriggerFx = true, dsResist = false, xboxTrig = true;
+  bool dsHaptics = true, dsTriggerFx = false, dsResist = false, xboxTrig = false;
   int trigScale = 100;
 };
 static const PadCfg &PadCfgGet() {
@@ -36,9 +37,15 @@ static const PadCfg &PadCfgGet() {
       GetPrivateProfileStringW(L"Input", L"PadMode", L"Auto", m, 16, ini);
       c.mode = !_wcsicmp(m, L"XInput") ? 1 : (!_wcsicmp(m, L"HID") || !_wcsicmp(m, L"DirectInput")) ? 2 : 0;
       c.dsHaptics   = GetPrivateProfileIntW(L"Input", L"DualSenseHaptics", 1, ini) != 0;
-      c.dsTriggerFx = GetPrivateProfileIntW(L"Input", L"DualSenseTriggerFx", 1, ini) != 0;
-      c.dsResist    = GetPrivateProfileIntW(L"Input", L"DualSenseResistance", 0, ini) != 0;
-      c.xboxTrig    = GetPrivateProfileIntW(L"Input", L"XboxTriggerRumble", 1, ini) != 0;
+      // Trigger effects (DualSense trigger vibration / resistance, Xbox trigger motors) are still being refined:
+      // off unless [Input] TriggerHaptics=1 is set by hand. Plain rumble (motors) stays on.
+      if (GetPrivateProfileIntW(L"Input", L"TriggerHaptics", 0, ini) != 0) {
+        c.dsTriggerFx = GetPrivateProfileIntW(L"Input", L"DualSenseTriggerFx", 1, ini) != 0;
+        c.dsResist    = GetPrivateProfileIntW(L"Input", L"DualSenseResistance", 0, ini) != 0;
+        c.xboxTrig    = GetPrivateProfileIntW(L"Input", L"XboxTriggerRumble", 1, ini) != 0;
+      } else {
+        c.dsTriggerFx = c.dsResist = c.xboxTrig = false;
+      }
       c.trigScale   = (int)GetPrivateProfileIntW(L"Input", L"TriggerRumbleScale", 100, ini);
       if (c.trigScale < 0) c.trigScale = 0;
       if (c.trigScale > 100) c.trigScale = 100;

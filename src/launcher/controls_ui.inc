@@ -434,7 +434,7 @@ static void KbUpdateVisibility(HWND hwnd)
 {
     bool on = g_tab == 5;
     if (!on) KbEndCapture(hwnd);
-    HWND c[] = { g_hKbList, g_hKbKey1, g_hKbKey2, g_hKbClear, g_hKbDefaults, g_hKbIcons, g_hKbPadMode, g_hKbHaptic };
+    HWND c[] = { g_hKbList, g_hKbKey1, g_hKbKey2, g_hKbClear, g_hKbDefaults, g_hKbIcons, g_hKbPadMode };   // g_hKbHaptic (trigger haptics) stays hidden until the feature is refined
     for (HWND h : c) if (h) ShowWindow(h, on ? SW_SHOW : SW_HIDE);
     if (on) { KbLoad(); g_kbStatus = 0; KbApplyLanguage(); }
     InvalidateRect(g_hTabControls, nullptr, TRUE);
@@ -493,7 +493,7 @@ static void KbDrawPanel(HDC hdc)
     SetTextColor(hdc, COLOR_TEXT_PRIMARY);
     TextOutW(hdc, X, 406, KT(K_ICONS), (int)wcslen(KT(K_ICONS)));
     TextOutW(hdc, X, 468, KT(K_PADMODE), (int)wcslen(KT(K_PADMODE)));
-    TextOutW(hdc, X, 530, KT(K_HAPTIC), (int)wcslen(KT(K_HAPTIC)));
+    // trigger haptics option hidden for now (see KbHapticLoad); the bridge keeps plain rumble
 }
 
 static bool KbHandleCommand(HWND hwnd, int id, int code)
