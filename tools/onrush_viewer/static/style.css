@@ -68,3 +68,6 @@ input[type=search] { width: 100%; }
   #left, #right { width: 100%; }
   #view { height: 60vh; }
 }
+.src { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.src select { max-width: 280px; }
+button:disabled { opacity: .45; cursor: not-allowed; }

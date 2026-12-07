@@ -415,8 +415,31 @@ $('#exportObj').onclick = async () => {
 };
 
 // ------------------------------------------------------------------ boot
+// game version picker (Xbox port / Xbox / PS4 / other dumps); the server remembers the list
+async function loadSources(info) {
+  const sel = $('#source');
+  const list = await api('sources').then((r) => r.json());
+  sel.innerHTML = '';
+  for (const x of list) sel.append(new Option(x.label, x.id, x.active, x.active));
+  sel.append(new Option('+ Adicionar pasta…', 'add'));
+  sel.title = info.game;
+  sel.onchange = async () => {
+    const add = sel.value === 'add';
+    status(add ? 'Escolha a pasta na janela que abriu…' : 'Trocando de versão…');
+    const r = await fetch(add ? '/api/add_source' : '/api/source', { method: 'POST',
+      body: JSON.stringify(add ? {} : { id: +sel.value }) }).then((r) => r.json());
+    if (r.error) status('Erro: ' + r.error);
+    if (r.ok) location.reload();
+    else loadSources(info);
+  };
+  const ro = !info.writable;
+  $('#save').disabled = $('#reset').disabled = ro;
+  $('#save').title = ro ? 'Mods só podem ser salvos na versão do port (Xbox port).' : '';
+}
+
 (async () => {
   const info = await api('info').then((r) => r.json());
+  loadSources(info);
   paints = await api('paints').then((r) => r.json());
   vehicles = await api('vehicledefs').then((r) => r.json());
   renderVehicleList();

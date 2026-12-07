@@ -53,10 +53,65 @@ def bake_over(png, col):
     return out.getvalue()
 
 
+def find_datdir(root):
+    """The folder holding dat.ndx (index/dat.ndx or dat.ndx) for the known layouts:
+    port/Xbox package root, Xbox 'Mount', PS4 dump ('data/dat'), or the dat folder itself."""
+    for d in (root, os.path.join(root, 'dat'), os.path.join(root, 'Mount', 'dat'), os.path.join(root, 'data', 'dat')):
+        if os.path.isfile(os.path.join(d, 'index', 'dat.ndx')) or os.path.isfile(os.path.join(d, 'dat.ndx')):
+            return d
+    return None
+
+
+def platform_of(root, tag):
+    if os.path.isfile(os.path.join(root, 'd3d12_x.dll')):
+        return 'Xbox (port)'
+    if os.path.isfile(os.path.join(root, 'eboot.bin')):
+        return 'PS4'
+    if tag == 232 or os.path.isfile(os.path.join(root, 'Mount', 'game_release_xbox.exe')):
+        return 'Xbox'
+    if tag == 587:
+        return 'PS4'
+    return 'Outra versão'
+
+
+def resolve_source(folder):
+    """folder -> {'root','datdir','extra','platform','label','tag','writable'} or None.
+    Packs missing from the folder (e.g. a PS4 patch dump needs the base dump's packs) are looked up
+    in sibling dumps of the same title (same name before the last '-')."""
+    if not folder:
+        return None
+    root = os.path.abspath(folder)
+    if os.path.basename(root).lower() in ('dat', 'data', 'mount'):
+        root = os.path.dirname(root)
+        if os.path.basename(root).lower() in ('data', 'mount'):
+            root = os.path.dirname(root)
+    datdir = find_datdir(root)
+    if not datdir:
+        return None
+    ix = dat_tool.DatIndex(datdir)
+    extra = []
+    if len(ix._pack_paths) < len(set(b[0] for b in ix.blocks)):
+        parent, name = os.path.split(root)
+        stem = name.rsplit('-', 1)[0]
+        for sib in sorted(os.listdir(parent)):
+            sd = find_datdir(os.path.join(parent, sib))
+            if sib != name and sib.rsplit('-', 1)[0] == stem and sd:
+                extra.append(sd)
+    tag = ix.header[9]
+    plat = platform_of(root, tag)
+    return {'root': root, 'datdir': datdir, 'extra': extra, 'platform': plat, 'tag': tag,
+            'label': '%s - %s' % (plat, os.path.basename(root)),
+            'writable': plat == 'Xbox (port)'}
+
+
 class Store:
-    def __init__(self, game):
-        self.game = game
-        self.ix = dat_tool.DatIndex(os.path.join(game, 'dat'))
+    def __init__(self, src):
+        if isinstance(src, str):
+            src = resolve_source(src)
+        self.src = src
+        self.game = src['root']
+        self.writable = src['writable']
+        self.ix = dat_tool.DatIndex(src['datdir'], src['extra'])
         self.lock = threading.Lock()
         self.files = [e for e in self.ix.entries if not e.is_dir]
         self.vehicle_paths = [e.path for e in self.files if e.path.startswith('art:models/vehicles/')]
@@ -76,7 +131,7 @@ class Store:
         return path in self.ix.by_path or (self.mod_path(path) and os.path.isfile(self.mod_path(path)))
 
     def mod_path(self, path):
-        if ':' not in path:
+        if ':' not in path or not self.writable:   # mods only exist for our port
             return None
         mount, rest = path.split(':', 1)
         if '..' in rest or mount not in ('art', 'code', 'audio'):
@@ -156,7 +211,7 @@ class Store:
             if e.path.startswith('art:models/vehicles/vehicledefs/') and e.path.endswith('.json'):
                 name = e.name[:-5]
                 out.append({'name': name, 'type': (ovmodel.vehicle_dir_of(name) or '?').split('_')[0],
-                            'modded': bool(os.path.isfile(self.mod_path(e.path)))})
+                            'modded': bool(self.mod_path(e.path) and os.path.isfile(self.mod_path(e.path)))})
         out.sort(key=lambda r: r['name'])
         return out
 
@@ -167,7 +222,7 @@ class Store:
         livery = 'art:textures/vehicles/liveries/%s.gtx' % name
         vd['_livery_texture'] = livery if self.exists(livery) and self.size_of(livery) > 1024 else None
         vd['_original'] = orig
-        vd['_modded'] = bool(os.path.isfile(self.mod_path(path)))
+        vd['_modded'] = bool(self.mod_path(path) and os.path.isfile(self.mod_path(path)))
         return vd
 
     def size_of(self, path):
@@ -207,6 +262,8 @@ class Store:
         return res
 
     def save_vehicledef(self, name, data):
+        if not self.writable:
+            raise ValueError('mods só podem ser salvos na versão do port (Xbox port)')
         if not re.match(r'^[A-Za-z0-9_]+$', name):
             raise ValueError('bad name')
         path = 'art:models/vehicles/vehicledefs/%s.json' % name
@@ -221,7 +278,7 @@ class Store:
 
     def reset_vehicledef(self, name):
         mp = self.mod_path('art:models/vehicles/vehicledefs/%s.json' % name)
-        if os.path.isfile(mp):
+        if mp and os.path.isfile(mp):
             os.remove(mp)
             # drop the folders we created, up to (not including) <game>/mods
             top = os.path.join(self.game, 'mods')
@@ -240,7 +297,11 @@ class Store:
         else:
             objs = self.model(name, lod)
         base = re.sub(r'[^A-Za-z0-9_.-]', '_', name.split('/')[-1].replace('.gso', ''))
-        outdir = os.path.join(self.game, 'exports', base)
+        if self.writable:
+            outdir = os.path.join(self.game, 'exports', base)
+        else:   # never write into a console dump / other build: Documents\OnRushViewer\exports\<platform>
+            plat = re.sub(r'[^A-Za-z0-9]+', '_', self.src['platform']).strip('_')
+            outdir = os.path.join(os.path.expanduser('~'), 'Documents', 'OnRushViewer', 'exports', plat, base)
         os.makedirs(outdir, exist_ok=True)
         paints = self.paints()
         mtl = []
@@ -295,8 +356,56 @@ class Store:
         return outdir
 
 
+class Sources:
+    """All known game folders; one is active. Stores load on first use."""
+    def __init__(self):
+        self.items = []        # resolved sources
+        self.stores = {}
+        self.active = 0
+        self.lock = threading.Lock()
+
+    def add(self, folder):
+        src = resolve_source(folder)
+        if not src:
+            return None
+        for i, x in enumerate(self.items):
+            if os.path.normcase(x['root']) == os.path.normcase(src['root']):
+                return i
+        self.items.append(src)
+        return len(self.items) - 1
+
+    def store(self, i=None):
+        i = self.active if i is None else i
+        with self.lock:
+            if i not in self.stores:
+                self.stores[i] = Store(self.items[i])
+            return self.stores[i]
+
+    def listing(self):
+        return [{'id': i, 'label': x['label'], 'platform': x['platform'], 'root': x['root'],
+                 'writable': x['writable'], 'active': i == self.active} for i, x in enumerate(self.items)]
+
+    def save(self):
+        save_config({'sources': [x['root'] for x in self.items], 'active': self.items[self.active]['root']})
+
+
+def ask_folder(title):
+    import tkinter
+    from tkinter import filedialog
+    root = tkinter.Tk()
+    root.withdraw()
+    root.attributes('-topmost', True)
+    d = filedialog.askdirectory(title=title)
+    root.destroy()
+    return d or None
+
+
 class Handler(BaseHTTPRequestHandler):
-    store = None
+    sources = None
+
+    @property
+    def store(self):
+        return self.sources.store()
     server_version = 'OnRushViewer/0.1'
 
     def log_message(self, fmt, *a):
@@ -330,7 +439,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(200, f.read(), MIME.get(os.path.splitext(fp)[1], 'application/octet-stream'))
             ep = u.path[5:]
             if ep == 'info':
-                return self.send(200, {'game': s.game, 'files': len(s.files), 'mods': os.path.join(s.game, 'mods')})
+                return self.send(200, {'game': s.game, 'files': len(s.files), 'platform': s.src['platform'],
+                                       'writable': s.writable, 'mods': os.path.join(s.game, 'mods')})
+            if ep == 'sources':
+                return self.send(200, self.sources.listing())
             if ep == 'tree':
                 return self.send(200, s.children(q.get('path', '')))
             if ep == 'search':
@@ -381,8 +493,25 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         n = int(self.headers.get('Content-Length', 0))
         body = json.loads(self.rfile.read(n) or b'{}')
-        s = self.store
         try:
+            if u.path == '/api/source':
+                i = int(body['id'])
+                self.sources.store(i)              # load before switching
+                self.sources.active = i
+                self.sources.save()
+                return self.send(200, {'ok': True})
+            if u.path == '/api/add_source':
+                d = body.get('path') or ask_folder('OnRush Viewer - escolha a pasta de uma versão do jogo')
+                if not d:
+                    return self.send(200, {'cancelled': True})
+                i = self.sources.add(d)
+                if i is None:
+                    return self.send(200, {'error': 'Essa pasta não tem os arquivos do jogo (dat.ndx).'})
+                self.sources.store(i)
+                self.sources.active = i
+                self.sources.save()
+                return self.send(200, {'ok': True})
+            s = self.store
             if u.path == '/api/save_vehicledef':
                 mp = s.save_vehicledef(body['name'], body['vdef'])
                 return self.send(200, {'saved': mp})
@@ -402,46 +531,65 @@ class Handler(BaseHTTPRequestHandler):
 CONFIG = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'OnRushViewer', 'config.json')
 
 
-def is_game_dir(d):
-    return bool(d) and (os.path.isfile(os.path.join(d, 'dat', 'index', 'dat.ndx'))
-                        or os.path.isfile(os.path.join(d, 'dat', 'dat.ndx')))
+def load_config():
+    try:
+        with open(CONFIG, encoding='utf-8') as f:
+            c = json.load(f)
+    except Exception:
+        return {}
+    if 'game' in c and 'sources' not in c:      # old format
+        c = {'sources': [c['game']], 'active': c['game']}
+    return c
 
 
-def find_game(arg):
-    """--game, else the exe's folder (and its parent), else the current folder, else the last folder used,
-    else ask with a folder dialog. The chosen folder is remembered in %APPDATA%/OnRushViewer/config.json."""
-    if arg:
-        return os.path.abspath(arg) if is_game_dir(arg) else None
-    exe_dir = os.path.dirname(os.path.abspath(sys.executable if FROZEN else __file__))
-    cands = [exe_dir, os.path.dirname(exe_dir), os.getcwd()]
-    try:
-        cands.append(json.load(open(CONFIG, encoding='utf-8')).get('game'))
-    except Exception:
-        pass
-    for c in cands:
-        if is_game_dir(c):
-            return os.path.abspath(c)
-    try:
-        import tkinter
-        from tkinter import filedialog, messagebox
-        root = tkinter.Tk()
-        root.withdraw()
-        while True:
-            d = filedialog.askdirectory(title='OnRush Viewer - escolha a pasta do jogo (a que tem dat\\index\\dat.ndx)')
-            if not d:
-                return None
-            if is_game_dir(d):
-                break
-            messagebox.showerror('OnRush Viewer', 'Essa pasta não tem os arquivos do jogo (dat\\index\\dat.ndx).')
-        root.destroy()
-    except Exception:
-        return None
+def save_config(c):
     try:
         os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
-        json.dump({'game': d}, open(CONFIG, 'w', encoding='utf-8'))
+        with open(CONFIG, 'w', encoding='utf-8') as f:
+            json.dump(c, f, indent=2)
     except OSError:
         pass
-    return os.path.abspath(d)
+
+
+def collect_sources(args_games):
+    """--game folders, else the exe's folder / its parent / the current folder, plus the folders
+    remembered in %APPDATA%/OnRushViewer/config.json. Asks with a dialog when nothing is found."""
+    srcs = Sources()
+    cfg = load_config()
+    first = None
+    for g in args_games or []:
+        i = srcs.add(g)
+        if i is None:
+            print('Sem arquivos do jogo em:', g, flush=True)
+        elif first is None:
+            first = i
+    if not args_games:
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable if FROZEN else __file__))
+        for c in (exe_dir, os.path.dirname(exe_dir), os.getcwd()):
+            i = srcs.add(c) if find_datdir(c) else None
+            if i is not None and first is None:
+                first = i
+    for c in cfg.get('sources', []):
+        if os.path.isdir(c):
+            i = srcs.add(c)
+            if i is not None and first is None and not args_games and \
+                    os.path.normcase(c) == os.path.normcase(cfg.get('active', '')):
+                first = i
+    if not srcs.items:
+        try:
+            while True:
+                d = ask_folder('OnRush Viewer - escolha a pasta do jogo')
+                if not d:
+                    return None
+                if srcs.add(d) is not None:
+                    break
+                from tkinter import messagebox
+                messagebox.showerror('OnRush Viewer', 'Essa pasta não tem os arquivos do jogo (dat.ndx).')
+        except Exception:
+            return None
+    srcs.active = first or 0
+    srcs.save()
+    return srcs
 
 
 def already_running(port):
@@ -456,7 +604,8 @@ def already_running(port):
 
 def main():
     ap = argparse.ArgumentParser(description='OnRush Viewer')
-    ap.add_argument('--game', help='game folder (holds dat/index/dat.ndx); default: next to the exe or asked once')
+    ap.add_argument('--game', action='append', help='game folder (repeat for more versions); default: next to the exe, '
+                    'the folders used before, or asked once')
     ap.add_argument('--port', type=int, default=8765)
     ap.add_argument('--open', action='store_true', help='open the browser (default for the exe)')
     ap.add_argument('--no-open', action='store_true')
@@ -468,16 +617,18 @@ def main():
         if open_browser:
             webbrowser.open(url)
         return
-    game = find_game(a.game)
-    if not game:
+    srcs = collect_sources(a.game)
+    if not srcs:
         print('Pasta do jogo não encontrada. Use --game "C:\\caminho\\do\\OnRush".', flush=True)
         if FROZEN:
             input('Enter para sair...')
         sys.exit(1)
-    print('OnRush Viewer - jogo:', game, flush=True)
+    for x in srcs.listing():
+        print(' %s %s  (%s)' % ('*' if x['active'] else ' ', x['label'], x['root']), flush=True)
     t = time.time()
-    Handler.store = Store(game)
-    print('índice: %d arquivos (%.1f s)' % (len(Handler.store.files), time.time() - t), flush=True)
+    Handler.sources = srcs
+    st = srcs.store()
+    print('índice: %d arquivos (%.1f s)' % (len(st.files), time.time() - t), flush=True)
     srv = ThreadingHTTPServer(('127.0.0.1', a.port), Handler)
     print('Aberto em', url, '- feche esta janela para encerrar.', flush=True)
     if open_browser:

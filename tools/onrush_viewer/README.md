@@ -22,6 +22,20 @@ python tools/onrush_viewer/build_exe.py      ->  tools/onrush_viewer/dist/OnRush
 
 O exe tem só o código do visualizador e a interface, nada do jogo.
 
+**Várias versões do jogo:** o menu **Versão** no topo troca entre as pastas conhecidas, e
+"+ Adicionar pasta…" inclui outra. O tipo de cada pasta é detectado sozinho:
+
+| pasta | detectada como | mods |
+|---|---|---|
+| pasta do port (tem `d3d12_x.dll`) | Xbox (port) | sim, em `<jogo>/mods` |
+| pacote Xbox (`Mount\dat`) | Xbox | não, só leitura |
+| dump de PS4 (`data\dat`, `eboot.bin`) | PS4 | não, só leitura |
+| qualquer outra pasta com `dat.ndx` | Outra versão | não, só leitura |
+
+- **Patch de PS4 (ex.: `CUSA09559-5.00`):** os pacotes que faltam são procurados na pasta irmã do jogo base (`CUSA09559-1.00`).
+- **Exportações:** nas versões só de leitura vão para `Documentos\OnRushViewer\exports\<versão>`. Nada é gravado dentro dos dumps.
+- **Pela linha de comando:** use `--game` várias vezes.
+
 **Pelo Python:**
 
 ```
