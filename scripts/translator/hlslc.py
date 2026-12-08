@@ -76,3 +76,34 @@ def compile_to_bytes(src: bytes, target: str, flags: int = 0):
 def dxc_compile(src: bytes, kind: str):
     """Translated HLSL -> DXIL (kind_6_0) with dxc, whatever its '// sm6' marker says. Returns (bytes or None, error text)."""
     return _dxc(src, kind + '_6_0')
+
+
+# ---- translated-HLSL post step ----
+import re as _re
+_DESC_INDEX = _re.compile(r'\b((?:Tx|Ux|Sm)_sp\d+_r\d+)\[([^\[\]]*[A-Za-z_][^\[\]]*)\]')
+
+
+_SAMPLER_DECL = _re.compile(r'\bSampler(?:Comparison)?State\s+(Sm_sp\d+_r\d+)\[(\d+)\]\s*:\s*register')
+
+
+def clamp_samplers(text):
+    """A variable sampler index is limited to the declared array, as gcn2hlsl.harden_waterfalls does for textures.
+    A material row with 1.0f where the sampler index belongs made an AMD RX 5700 XT read the sampler heap +
+    0xF8000000 (page fault, DEVICE_HUNG in the scene draws). Done here: the translator fills in the sampler indices
+    after harden_waterfalls ran."""
+    sizes = {m.group(1): int(m.group(2)) for m in _SAMPLER_DECL.finditer(text)}
+    def _clamp(m):
+        name, idx = m.group(1), m.group(2)
+        if name not in sizes or idx.startswith(('min(', 'NonUniformResourceIndex(')):
+            return m.group(0)
+        return '%s[min(%s, %du)]' % (name, idx, sizes[name] - 1)
+    return _DESC_INDEX.sub(_clamp, text)
+
+
+def mark_nonuniform(text):
+    """Every variable index into a texture / sampler array gets NonUniformResourceIndex. Without it D3D12 leaves an
+    index that differs between the lanes of a wave undefined (AMD then reads one descriptor for the whole wave);
+    on a uniform index it changes nothing. Last step of the translation: shader_patches.json matches the plain text."""
+    text = clamp_samplers(text)
+    return _DESC_INDEX.sub(lambda m: m.group(0) if m.group(2).startswith('NonUniformResourceIndex(')
+                           else '%s[NonUniformResourceIndex(%s)]' % (m.group(1), m.group(2)), text)

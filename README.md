@@ -40,7 +40,8 @@ O launcher cuida de tudo: prepara o jogo a partir da sua cópia, aplica o patch 
 - **Versão final do jogo.** Se a sua cópia for a 1.0.64980.34, o launcher aplica o patch 1.80.100.100 sozinho.
 - **Controle ou teclado.** Controles de Xbox funcionam direto. O teclado também serve de controle, com as teclas configuráveis na aba **Controles**.
 - **Perfis.** Vários jogadores, cada um com o próprio save e as próprias horas de jogo.
-- **Playlist própria.** Suas músicas tocam no lugar da trilha do jogo, seguindo o jogo (param no carregamento e na pausa). As playlists são montadas na aba **Playlist**; no jogo, **Configurações > Playlist** escolhe entre a música do jogo e a playlist, a ordem e quais músicas tocam.
+- **Playlist própria.** Suas músicas tocam no lugar da trilha do jogo, no mesmo volume dela, seguindo o jogo (param no carregamento e na pausa). As playlists são montadas na aba **Playlist**; no jogo, **Configurações > Playlist** escolhe entre a música do jogo, a playlist ou o Spotify, a ordem e quais músicas tocam.
+- **Spotify (experimental).** Na aba **Playlist**, **Usar o Spotify** faz o app do Spotify aberto no PC tocar no lugar da trilha; o jogo toca, pausa e pula as faixas, sem login no launcher.
 - **Modo foto.** **F12** salva a imagem do jogo sem a interface, em PNG ou JPG. A aba **Fotos** mostra a galeria.
 - **Atualização automática.** O launcher procura novas versões no GitHub e se atualiza sozinho, mantendo configurações, saves e shaders.
 - **Discord Rich Presence**, idiomas do texto e da voz do jogo, e launcher em português, inglês e espanhol.
@@ -169,7 +170,7 @@ A aba **Perfis** cria, renomeia e exclui perfis (o nome do perfil é o nome do j
 
 **A preparação de shaders vai rodar toda vez?** Não. Ela roda na primeira vez, quando os pacotes do jogo mudam ou quando uma versão nova do launcher traz um tradutor corrigido. Nos outros casos, o JOGAR abre o jogo em cerca de 1 segundo.
 
-**Placa de vídeo AMD: flashes, imagem corrompida ou tela branca.** É um problema conhecido em algumas placas AMD (em qualquer versão do driver) e a investigação continua. **Quem usa placa AMD: continue mandando os logs!** Em cada versão nova, abra uma [issue](https://github.com/defaultdotcfg/rushlauncher/issues) com o relatório de **Ver log > Gerar relatório**. Cada log ajuda a achar a causa.
+**Placa de vídeo AMD: flashes, imagem corrompida ou travamento.** A v0.4.1 corrige a imagem piscando em 1920x1080 e o travamento da placa durante a corrida; atualize e deixe a preparação dos shaders terminar. Problemas de sombras continuam em investigação. Se algo ainda acontecer, abra uma [issue](https://github.com/defaultdotcfg/rushlauncher/issues) com o relatório de **Ver log > Gerar relatório**.
 
 **Partes da imagem estão erradas ou faltando.** Alguns efeitos ainda não são traduzidos corretamente (veja [Próximos passos](#próximos-passos)). Reporte com uma captura: **F11** salva 12 quadros seguidos.
 
@@ -250,7 +251,7 @@ Para traduzir os shaders sem o launcher (com Python e o Windows SDK): `python sc
 | [DirectXShaderCompiler](https://github.com/microsoft/DirectXShaderCompiler) | Compila os shaders traduzidos (vai no zip, em `translator\`) | NCSA + MIT; `dxil.dll` sob a licença da Microsoft que acompanha o DXC |
 | [Python](https://www.python.org) e [PyInstaller](https://pyinstaller.org) | Executam o tradutor empacotado | PSF; bootloader GPL com exceção |
 
-Obrigado ao **fabioap-cpu** pelo relatório de AMD que ajuda a investigar os problemas gráficos dessas placas.
+Obrigado ao **Daemon**, ao **fabioap-cpu** e ao **Radec** pelos testes em placas AMD e pelos logs que ajudaram a encontrar os problemas.
 
 Os textos das licenças estão em `licenses\` e, no zip, em `translator\licenses\`. Detalhes em [THIRD_PARTY.md](THIRD_PARTY.md).
 

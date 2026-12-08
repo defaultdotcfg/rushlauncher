@@ -40,7 +40,8 @@ The launcher handles everything: preparing the game from your copy, applying the
 - **Final game version.** If your copy is version 1.0.64980.34, the launcher automatically applies the 1.80.100.100 patch.
 - **Controller or keyboard.** Xbox controllers work out of the box. The keyboard can also be used as a controller, with configurable keys in the **Controls** tab.
 - **Multiple profiles.** Multiple players can have their own saves and playtime.
-- **Custom playlist.** Your own music plays instead of the game's soundtrack and follows the game's state (pausing during loading screens and when the game is paused). Create playlists in the **Playlist** tab. In-game, go to **Settings > Playlist** to switch between the original soundtrack and your playlist, choose the playback order, and select which tracks to play.
+- **Custom playlist.** Your own music plays instead of the game's soundtrack, at the same level, and follows the game's state (pausing during loading screens and when the game is paused). Create playlists in the **Playlist** tab. In-game, go to **Settings > Playlist** to switch between the original soundtrack, your playlist or Spotify, choose the playback order, and select which tracks to play.
+- **Spotify (experimental).** In the **Playlist** tab, **Use Spotify** makes the Spotify app open on your PC play instead of the soundtrack; the game plays, pauses and skips tracks, with no sign-in in the launcher.
 - **Photo mode.** Press **F12** to capture screenshots without the HUD, in PNG or JPG format. The **Photos** tab provides access to your gallery.
 - **Automatic updates.** The launcher checks GitHub for new releases and updates itself automatically, preserving your settings, saves, and shaders.
 - **Discord Rich Presence**, support for the game's text and voice languages, and a launcher interface available in Portuguese, English, and Spanish.
@@ -196,9 +197,9 @@ Yes, after applying the 1.80.100.100 patch. The launcher handles this automatica
 
 No. It runs the first time, whenever the game packages change, or when a new launcher version includes a corrected translator. Otherwise, clicking **PLAY** launches the game in about one second.
 
-**AMD graphics card: flashing, corrupted image or white screen.**
+**AMD graphics card: flashing, corrupted image or crash.**
 
-This is a known problem on some AMD cards (on any driver version) and the investigation continues. **If you use an AMD card, please keep sending logs!** With every new version, open an [issue](https://github.com/defaultdotcfg/rushlauncher/issues) with the report from **View log > Generate report**. Every log helps find the cause.
+v0.4.1 fixes the flickering image at 1920x1080 and the graphics card hang during races; update and let shader preparation finish. Shadow problems are still being investigated. If something still happens, open an [issue](https://github.com/defaultdotcfg/rushlauncher/issues) with the report from **View log > Generate report**.
 
 **Some visual elements are missing or rendered incorrectly.**
 
@@ -291,7 +292,7 @@ python scripts\translator\translate_all.py <game folder>
 | [DirectXShaderCompiler](https://github.com/microsoft/DirectXShaderCompiler) | Compiles translated shaders (included in the ZIP under `translator\`) | NCSA + MIT; `dxil.dll` is covered by the Microsoft license distributed with DXC |
 | [Python](https://www.python.org) and [PyInstaller](https://pyinstaller.org) | Run the packaged translator | PSF; GPL bootloader exception |
 
-Thanks to **fabioap-cpu** for the AMD report that helps investigate the graphics problems on those cards.
+Thanks to **Daemon**, **fabioap-cpu** and **Radec** for testing on AMD cards and for the logs that helped track down the problems.
 
 License texts are located in `licenses\` and, in the ZIP archive, in `translator\licenses\`.
 

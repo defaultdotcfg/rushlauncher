@@ -1782,8 +1782,20 @@ static void STDMETHODCALLTYPE BridgeCmdList_OMSetRenderTargets(
 static void STDMETHODCALLTYPE BridgeCmdList_PipelineBarrier(
     BridgeCommandList* self, UINT Flags, UINT64 a1, UINT64 a2)
 {
-    // Durango ID3D12CommandListX::PipelineBarrier (slot 67 / 0x218)
-    // Pipeline synchronization is handled via ResourceBarrier on PC D3D12.
+    // Durango ID3D12CommandListX::PipelineBarrier (slot 67 / 0x218): console flush/invalidate flags.
+    // The game asks ResourceBarrier which flushes it covered (our bridge answers none) and sends the rest
+    // here, so ignoring it drops its shader-write synchronisation. A global UAV barrier is the PC form:
+    // earlier UAV work finishes and is visible before later work. ONRUSH_NO_PIPEBAR=1 restores the old no-op.
+    if (!self || !self->m_pRealCmdList || !Flags || self->m_type == D3D12_COMMAND_LIST_TYPE_COPY) return;
+    static const bool s_off = GetEnvironmentVariableA("ONRUSH_NO_PIPEBAR", nullptr, 0) > 0;
+    static volatile LONG s_calls = 0;
+    LONG n = InterlockedIncrement(&s_calls);
+    if (n <= 8 || n % 20000 == 0)
+        log_line("[pipebar] call %ld flags=0x%X listType=%d%s\r\n", (long)n, Flags, (int)self->m_type, s_off ? " (disabled)" : "");
+    if (s_off) return;
+    D3D12_RESOURCE_BARRIER b = {};
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    self->m_pRealCmdList->ResourceBarrier(1, &b);
 }
 
 static void STDMETHODCALLTYPE BridgeCmdList_ClearDepthStencilView(

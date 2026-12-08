@@ -129,10 +129,23 @@ static Gdiplus::Bitmap *LoadArt(const std::wstring &path) {
   BITMAP bm = {};
   GetObjectW(hb, sizeof(bm), &bm);
   Gdiplus::Bitmap *out = nullptr;
-  if (bm.bmBits && bm.bmBitsPixel == 32) {   // DIB section: copy with its alpha
-    Gdiplus::Bitmap tmp(bm.bmWidth, bm.bmHeight, bm.bmWidthBytes, PixelFormat32bppARGB, (BYTE *)bm.bmBits);
-    out = tmp.Clone(0, 0, bm.bmWidth, bm.bmHeight, PixelFormat32bppARGB);
-    if (bm.bmHeight > 0 && out) out->RotateFlip(Gdiplus::RotateNoneFlipY);   // bottom-up DIB
+  if (bm.bmBitsPixel == 32 && bm.bmWidth > 0 && bm.bmHeight > 0) {
+    // copy with its alpha, asking GDI for top-down rows: GetObject reports a positive height for either
+    // orientation, so the DIB's own layout cannot be told from it (covers came out upside down)
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = bm.bmWidth;
+    bi.bmiHeader.biHeight = -bm.bmHeight;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    std::vector<uint8_t> px((size_t)bm.bmWidth * bm.bmHeight * 4);
+    HDC dc = GetDC(nullptr);
+    const int rows = dc ? GetDIBits(dc, hb, 0, bm.bmHeight, px.data(), &bi, DIB_RGB_COLORS) : 0;
+    if (dc) ReleaseDC(nullptr, dc);
+    if (rows == bm.bmHeight) {
+      Gdiplus::Bitmap tmp(bm.bmWidth, bm.bmHeight, bm.bmWidth * 4, PixelFormat32bppARGB, px.data());
+      out = tmp.Clone(0, 0, bm.bmWidth, bm.bmHeight, PixelFormat32bppARGB);
+    }
   } else {
     out = Gdiplus::Bitmap::FromHBITMAP(hb, nullptr);
   }

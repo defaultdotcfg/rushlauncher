@@ -16,6 +16,7 @@
 //  * The game's music volume (option slider, RTPC Music_Volume) sets the track volume; the game's own music
 //    is held at 0 while the playlist plays (DetourSetRtpc) and comes back when it is switched off.
 // Playback: Media Foundation media engine (audio only; mp3, m4a/aac, wma, wav, flac, ... what Windows decodes).
+// Every song is turned down to the loudness of the game's own music (loudness.inc).
 //
 // Options: the settings page gets a PLAYLIST category (main menu) and the pause menu's options list gets the
 // same rows at its end: MUSIC (the game's / playlist), ORDER (in order / shuffle) and one ON/OFF row per song.
@@ -28,6 +29,8 @@
 #pragma comment(lib, "mfuuid.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "oleaut32.lib")
+#include "loudness.inc"
+#include "spotify.inc"
 
 static void ResendMusicVolume(float gameValue);  // onrush_d3d12_x.cpp
 
@@ -45,7 +48,7 @@ struct Track {
 };
 static std::vector<Track> g_tracks;        // in file order; fixed after Install
 static wchar_t g_m3u[MAX_PATH] = {};
-static volatile LONG g_enabled = 1;        // 1 = the playlist replaces the game music
+static volatile LONG g_enabled = 1;        // music source: 0 the game's, 1 the playlist, 2 Spotify (spotify.inc)
 static volatile LONG g_shuffle = 0;
 static SRWLOCK g_fileLock = SRWLOCK_INIT;
 
@@ -160,7 +163,7 @@ static volatile LONG g_skipReq = 0;          // overlay/pad: go to the next trac
 static bool g_skipOn = false;                // a playlist is running and the skip button is enabled
 static ULONGLONG g_t0 = 0;
 
-static bool Active() { return g_enabled && PlayableCount() > 0; }
+static bool Active() { return (g_enabled == 1 && PlayableCount() > 0) || (g_enabled == 2 && spotify::g_present); }
 static bool Wanted() {
   LONG s = g_state;
   return Active() && s >= 0 && s < kStateCount && kStateMusic[s] && !g_ducked;
@@ -168,6 +171,7 @@ static bool Wanted() {
 
 static float OnGameMusicVolume(float value) {
   g_gameVolume = value;
+  spotify::g_slider = value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value;
   if (g_wake) SetEvent(g_wake);
   return Active() ? 0.0f : value;
 }
@@ -311,6 +315,39 @@ static int NextTrack() {
   return -1;
 }
 
+// ---- loudness ------------------------------------------------------------------------------------
+static loudness::Effect g_effect;
+static bool g_effectOn = false;      // false: the gain goes through the engine volume instead
+static float g_songGain = 1.0f;      // used only without the effect
+static std::wstring g_measuring;     // the song in the engine
+
+static std::wstring LoudnessCache() {
+  const std::wstring s = g_m3u;
+  return s.substr(0, s.find_last_of(L"\\/") + 1) + L"loudness.cache";
+}
+// The song is leaving the engine: keep what was measured while it played.
+static void FinishSong() {
+  const double l = g_effect.End();
+  if (l < 0 && !g_measuring.empty()) {
+    loudness::CachePut(LoudnessCache(), g_measuring, l);
+    log_line("[music] measured while playing: %.1f LUFS %ls\r\n", l, g_measuring.c_str());
+  }
+  g_measuring.clear();
+}
+static void StartSong(const std::wstring &path) {
+  FinishSong();
+  double l = 0;
+  if (!loudness::CacheGet(LoudnessCache(), path, l)) {
+    if (loudness::Measure(path.c_str(), l) && l < 0) loudness::CachePut(LoudnessCache(), path, l);
+    else l = 0;   // OGG / Opus: only the player decodes them, so they are measured as they play
+  }
+  g_measuring = path;
+  g_effect.Begin(l);
+  g_songGain = loudness::GainFromLufs(l < 0 ? l : -10.0);
+  log_line("[music] loudness %.1f LUFS (%s), gain %.1f dB, game music volume %.2f\r\n", l,
+           l < 0 ? "known" : "measuring", 20.0 * log10(g_songGain), g_gameVolume);
+}
+
 static DWORD WINAPI PlayerThread(void *) {
   CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_LITE))) { log_line("[music] MFStartup failed\r\n"); return 0; }
@@ -324,6 +361,12 @@ static DWORD WINAPI PlayerThread(void *) {
   if (SUCCEEDED(hr)) attr->SetUINT32(MF_MEDIA_ENGINE_AUDIO_CATEGORY, 7 /* AudioCategory_GameMedia */);
   if (SUCCEEDED(hr)) hr = factory->CreateInstance(MF_MEDIA_ENGINE_AUDIOONLY, attr, &engine);
   if (FAILED(hr) || !engine) { log_line("[music] media engine creation failed (0x%08X)\r\n", (unsigned)hr); return 0; }
+  IMFMediaEngineEx *engineEx = nullptr;
+  if (SUCCEEDED(engine->QueryInterface(IID_PPV_ARGS(&engineEx))) && engineEx) {
+    g_effectOn = SUCCEEDED(engineEx->InsertAudioEffect(static_cast<IMFTransform *>(&g_effect), FALSE));
+    engineEx->Release();
+  }
+  if (!g_effectOn) log_line("[music] no audio effect: songs not measured while playing\r\n");
 
   const DWORD kTick = 20;
   const float kFadeIn = 0.6f, kFadeOut = 0.35f;   // seconds
@@ -333,7 +376,11 @@ static DWORD WINAPI PlayerThread(void *) {
   int failsInRow = 0;
   for (;;) {
     WaitForSingleObject(g_wake, kTick);
-    const bool want = Wanted();
+    const bool wanted = Wanted();
+    spotify::g_selected = g_enabled == 2;
+    spotify::g_want = g_enabled == 2 && wanted;
+    if (g_enabled == 2 && InterlockedExchange(&g_skipReq, 0) && wanted) { spotify::g_skip = 1; spotify::Wake(); }
+    const bool want = g_enabled == 1 && wanted;
     float gain = g_gameVolume;   // the game's music volume, as the original music would play
     if (gain < 0.0f) gain = 0.0f; else if (gain > 1.0f) gain = 1.0f;
 
@@ -347,12 +394,13 @@ static DWORD WINAPI PlayerThread(void *) {
     }
     if (InterlockedExchange(&g_skipReq, 0) && g_current >= 0 && want) { next = true; failsInRow = 0; }
     if (g_current >= 0 && !g_tracks[g_current].on) next = true;
-    if (next) { engine->Pause(); engine->SetVolume(0.0); playing = false; g_current = -1; level = 0.0f; }
+    if (next) { engine->Pause(); engine->SetVolume(0.0); playing = false; g_current = -1; level = 0.0f; FinishSong(); }
 
     if (want) {
       if (g_current < 0 || (!playing && freshNext)) {
         int t = NextTrack();
         if (t >= 0) {
+          StartSong(g_tracks[t].path);
           BSTR url = SysAllocString(g_tracks[t].path.c_str());
           engine->SetSource(url);
           SysFreeString(url);
@@ -367,17 +415,17 @@ static DWORD WINAPI PlayerThread(void *) {
       if (g_current >= 0 && !playing) { engine->Play(); playing = true; }
       float step = gain * kTick / (1000.0f * kFadeIn);
       level = level < gain ? (std::min)(gain, level + (std::max)(step, 0.002f)) : gain;
-      engine->SetVolume(level);
+      engine->SetVolume(g_effectOn ? level : level * g_songGain);
     } else if (playing) {
       float step = (std::max)(level, 0.05f) * kTick / (1000.0f * kFadeOut);
       level = (std::max)(0.0f, level - step);
-      engine->SetVolume(level);
+      engine->SetVolume(g_effectOn ? level : level * g_songGain);
       if (level <= 0.0f) {
         engine->Pause();
         playing = false;
         log_line("[music] track paused\r\n");
         // a pause keeps the track; leaving the music states (loading, results, ...) starts a new one next time
-        if (!g_ducked) freshNext = true;
+        if (!g_ducked) { freshNext = true; FinishSong(); }
       }
     }
   }
@@ -385,7 +433,7 @@ static DWORD WINAPI PlayerThread(void *) {
 
 // ---- options rows -------------------------------------------------------------------------------
 using gfxopt::MenuItem;
-static const char *const kMusicKeys[] = {"ID_RL_PL_GAME", "ID_RL_PL_MINE"};
+static const char *const kMusicKeys[] = {"ID_RL_PL_GAME", "ID_RL_PL_MINE", "ID_RL_PL_SPOTIFY"};
 static const char *const kOrderKeys[] = {"ID_RL_PL_SEQ", "ID_RL_PL_SHUF"};
 static const char *const kSongKeys[] = {"ID_RL_OFF_F", "ID_RL_ON_F"};
 enum : uint32_t { kIdMusic = 0x70, kIdOrder = 0x71, kIdSong0 = 0x80 };
@@ -408,12 +456,17 @@ static void SetRowValue(uint32_t id, float value) {  // every page our rows were
 }
 
 static void OnMusic(float value, int) {
-  LONG v = gfxopt::ListIndex(value, 2);
+  LONG v = gfxopt::ListIndex(value, 3);
   bool wasActive = Active();
   g_enabled = v;
+  spotify::g_selected = v == 2;
   SetRowValue(kIdMusic, (float)v);
-  if (gfxopt::g_ini[0]) WritePrivateProfileStringW(L"Music", L"Enabled", v ? L"1" : L"0", gfxopt::g_ini);
-  log_line("[music] %s music\r\n", v ? "playlist" : "game");
+  if (gfxopt::g_ini[0]) {
+    WritePrivateProfileStringW(L"Music", L"Enabled", v == 1 ? L"1" : L"0", gfxopt::g_ini);
+    WritePrivateProfileStringW(L"Music", L"Spotify", v == 2 ? L"1" : L"0", gfxopt::g_ini);
+  }
+  log_line("[music] %s music\r\n", v == 2 ? "Spotify" : v ? "playlist" : "game");
+  spotify::Wake();
   if (wasActive != Active()) ApplyGameMusic();
 }
 static void OnOrder(float value, int) {
@@ -446,9 +499,10 @@ static void AddRows(uint8_t *page) {
   MenuItem it = {};
   it.type = 6;
   it.invoker = g_exe + 0x0035E960;
-  it.count = 2;
+  it.count = 3;
   it.name = "ID_RL_PL_MUSIC"; it.callback = (void *)&OnMusic; it.id = kIdMusic; it.values = kMusicKeys; it.value = (float)g_enabled;
   add(page, &it);
+  it.count = 2;
   it.name = "ID_RL_PL_ORDER"; it.callback = (void *)&OnOrder; it.id = kIdOrder; it.values = kOrderKeys; it.value = (float)g_shuffle;
   add(page, &it);
   int rows = 0;
@@ -525,16 +579,22 @@ static void Install(HMODULE hExe) {
   g_exe = (uint8_t *)hExe;
   g_t0 = GetTickCount64();
   DWORD n = GetEnvironmentVariableW(L"ONRUSH_MUSIC_PLAYLIST", g_m3u, MAX_PATH);
-  if (n == 0 || n >= MAX_PATH) { g_m3u[0] = 0; return; }   // no playlist chosen: the game's music, no rows
+  wchar_t ini[MAX_PATH] = {};
+  const bool useSpotify = GetEnvironmentVariableW(L"ONRUSH_INI", ini, MAX_PATH) && GetPrivateProfileIntW(L"Music", L"Spotify", 0, ini) == 1;
+  if (n == 0 || n >= MAX_PATH) {
+    g_m3u[0] = 0;
+    if (!useSpotify) return;   // no playlist chosen: the game's music, no rows
+  }
   wchar_t v[16] = {};
   if (GetEnvironmentVariableW(L"ONRUSH_MUSIC_ENABLED", v, 16)) g_enabled = v[0] != L'0';
   g_shuffle = GetEnvironmentVariableW(L"ONRUSH_MUSIC_SHUFFLE", v, 16) && v[0] == L'1';
-  LoadPlaylist();
+  if (g_m3u[0]) LoadPlaylist();
+  if (useSpotify) g_enabled = 2;
   int found = 0;
   for (const Track &t : g_tracks) found += t.exists;
   log_line("[music] playlist '%ls': %d songs (%d found, %d on), %s, %s\r\n", g_m3u, (int)g_tracks.size(), found,
-           PlayableCount(), g_enabled ? "replaces the game music" : "game music chosen", g_shuffle ? "shuffle" : "in order");
-  if (found == 0) return;
+           PlayableCount(), g_enabled == 2 ? "Spotify chosen" : g_enabled ? "replaces the game music" : "game music chosen", g_shuffle ? "shuffle" : "in order");
+  if (found == 0 && !useSpotify) return;
 
   // game music state and pause duck
   static const uint8_t kSetStateHead[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x20};
@@ -592,6 +652,8 @@ static void Install(HMODULE hExe) {
     wchar_t ini[MAX_PATH] = {};
     if (GetEnvironmentVariableW(L"ONRUSH_INI", ini, MAX_PATH) && GetPrivateProfileIntW(L"Music", L"SkipWithL3", 1, ini) == 0) { g_skipOn = false; overlay::g_hintSkip = false; }
   }
+  spotify::g_selected = g_enabled == 2;
+  spotify::Start(&ApplyGameMusic);
   HANDLE h = CreateThread(nullptr, 0, PlayerThread, nullptr, 0, nullptr);
   if (h) CloseHandle(h);
   log_line("[music] installed\r\n");
@@ -604,3 +666,4 @@ static void RequestSkip() { if (g_skipOn && g_wake) { InterlockedExchange(&g_ski
 
 // Pad: L3 (left stick click) skips the song while the playlist plays (called by PollInput on the press).
 static void MusicPadSkip() { music::RequestSkip(); }
+static void MusicOnQuit() { spotify::Stop(); }

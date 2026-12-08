@@ -37,7 +37,7 @@ def translate_one(f, hx, kind, patches):
         os.environ.pop('STUB_IMAGE', None)
     if todo:
         return None, f"{kind}: {todo[0][1].split('!!')[-1].strip()[:80]}"
-    return f"// {os.path.basename(f)} fnv={hx} kind={kind}\n" + apply_patches(hx, txt, patches), ''
+    return f"// {os.path.basename(f)} fnv={hx} kind={kind}\n" + hlslc.mark_nonuniform(apply_patches(hx, txt, patches)), ''
 
 def build(d, skip_existing=False, skip=(), progress=None, cancelled=lambda: False, pattern='pso_*_*.dxbc', changed_only=False):
     """Translates the dumps in d. skip_existing: leave hashes that already have a .hlsl; skip: hashes not to try.
@@ -82,7 +82,7 @@ def build(d, skip_existing=False, skip=(), progress=None, cancelled=lambda: Fals
             ok, msg = hlslc.compile_hlsl(txt.encode(), f"{kind}_5_1")
         if not ok:
             stat[kind + ' compile'] += 1; failed.add(hx); reasons[f"{kind}: compile: {msg.splitlines()[0][-80:] if msg else ''}"] += 1; continue
-        txt = apply_patches(hx, txt, patches)
+        txt = hlslc.mark_nonuniform(apply_patches(hx, txt, patches))
         dst = os.path.join(out, hx + '.hlsl')
         body = f"// {os.path.basename(f)} fnv={hx} kind={kind}\n" + txt
         if changed_only and os.path.exists(dst):  # translator revision bump: keep (and do not recompile) unchanged shaders

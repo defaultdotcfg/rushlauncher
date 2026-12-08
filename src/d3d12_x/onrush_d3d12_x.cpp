@@ -194,6 +194,7 @@ ID3D12Resource* LookupRtvResource(SIZE_T ptr) {
 }
 
 static ID3D12Resource* g_pLastOffscreenRenderTarget = nullptr;
+static volatile LONG g_backBufferUsed = 0;   // a swap-chain buffer was a render target since the last Present
 
 void RecordLastRenderedTarget(ID3D12Resource* pRes) {
     if (pRes) {
@@ -201,6 +202,8 @@ void RecordLastRenderedTarget(ID3D12Resource* pRes) {
         if (pRes != g_pSwapChainBuffers[0] && pRes != g_pSwapChainBuffers[1] &&
             pRes != g_pSwapChainBuffers[2] && pRes != g_pSwapChainBuffers[3]) {
             g_pLastOffscreenRenderTarget = pRes;
+        } else {
+            InterlockedExchange(&g_backBufferUsed, 1);
         }
         static volatile LONG s_recCount = 0;
         if (InterlockedIncrement(&s_recCount) <= 60) {
@@ -944,8 +947,10 @@ static volatile bool g_firstFrameShown = false;   // set when the first Present 
 // Alt+Enter is detected from the keyboard state (only while the game window has focus).
 // Alt+F4 / window close button: the Xbox game has no "quit" of its own (the console just suspends it),
 // so the process ends here with exit code 0 (the launcher treats it as a normal exit).
+static void MusicOnQuit();   // music.inc
 static void QuitGameFromWindow(const char *why) {
   log_line("[window] %s -> closing the game\r\n", why);
+  MusicOnQuit();
   display::RestoreMonitor();
   TerminateProcess(GetCurrentProcess(), 0);
 }
@@ -11491,7 +11496,7 @@ EXTERN_C HRESULT WINAPI OnRushD3D12XboxCreateDevice(void *pAdapter,
       if (dredEnv[0] == '1') pDred->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
       pDred->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
       pDred->Release();
-      log_line("[dred] enabled (breadcrumbs + page faults)\r\n");
+      log_line("[dred] enabled (%s)\r\n", dredEnv[0] == '1' ? "breadcrumbs + page faults" : "page faults");
     }
   }
 
@@ -12799,14 +12804,19 @@ EXTERN_C HRESULT WINAPI OnRushDXGIXPresentArray(
     // threads, so "last rendered target" is often a 1600x900 scene target, and copying it over the
     // backbuffer blanked the top-left 1600x900 of some frames (intro video flicker). The full-size
     // composited target (title/menus, an overlay plane on Xbox) still has to be copied, so only
-    // blit sources with the backbuffer's size. ONRUSH_PRESENT_BLIT=1 restores the old any-size blit.
+    // blit sources with the backbuffer's size. At a 1920x1080 render resolution the internal targets
+    // pass that test too: never copy over a frame the game drew into the backbuffer, nor from a format
+    // CopyResource cannot take (R16G16B16A16_FLOAT -> RGBA8 filled the screen with garbage on AMD).
+    // ONRUSH_PRESENT_BLIT=1 restores the old unconditional blit.
     static int s_presentBlit = -1;
     if (s_presentBlit < 0) s_presentBlit = InputEnvFlag("ONRUSH_PRESENT_BLIT") ? 1 : 0;
     bool blitSizeOk = s_presentBlit != 0;
-    if (!blitSizeOk && g_pLastRenderedTarget && pCurrentBackBuffer) {
+    const bool backBufferUsed = InterlockedExchange(&g_backBufferUsed, 0) != 0;
+    if (!blitSizeOk && !backBufferUsed && g_pLastRenderedTarget && pCurrentBackBuffer) {
       D3D12_RESOURCE_DESC a = {}, b = {};
       blitSizeOk = SafeGetResourceDesc(g_pLastRenderedTarget, &a) && SafeGetResourceDesc(pCurrentBackBuffer, &b) &&
-                   a.Width == b.Width && a.Height == b.Height;
+                   a.Width == b.Width && a.Height == b.Height &&
+                   a.Format >= DXGI_FORMAT_R8G8B8A8_TYPELESS && a.Format <= DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
     }
     if (blitSizeOk && g_pLastRenderedTarget && g_pLastRenderedTarget != pCurrentBackBuffer) {
       pSourceToBlit = g_pLastRenderedTarget;

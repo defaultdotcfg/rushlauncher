@@ -63,7 +63,7 @@ Write-Host "Found Windows SDK: $ver ($sdkBase)" -ForegroundColor Cyan
 
 # Configure Environment Variables
 $env:PATH = "$vc\bin\Hostx64\x64;$sdkBase\bin\$ver\x64;$env:PATH"
-$env:INCLUDE = "$vc\include;$sdkBase\Include\$ver\ucrt;$sdkBase\Include\$ver\shared;$sdkBase\Include\$ver\um;$sdkBase\Include\$ver\winrt"
+$env:INCLUDE = "$vc\include;$sdkBase\Include\$ver\ucrt;$sdkBase\Include\$ver\shared;$sdkBase\Include\$ver\um;$sdkBase\Include\$ver\winrt;$sdkBase\Include\$ver\cppwinrt"
 $env:LIB = "$vc\lib\x64;$sdkBase\Lib\$ver\ucrt\x64;$sdkBase\Lib\$ver\um\x64"
 
 $outDir = "$root\bin"

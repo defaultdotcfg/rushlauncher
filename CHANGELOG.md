@@ -1,5 +1,32 @@
 # Changelog
 
+## v0.4.1 — correções para placas AMD, volume da playlist e Spotify
+
+**Como atualizar:** o próprio launcher oferece a atualização. Também dá para descompactar este zip por cima da pasta atual.
+
+**No primeiro início depois de atualizar, os shaders são preparados de novo.** Leva alguns minutos; deixe terminar, sem pular.
+
+### Correções
+- **AMD, imagem piscando ou psicodélica** com a resolução interna em 1920x1080: corrigido.
+- **AMD, travamento da placa de vídeo durante a corrida** (o driver reiniciava): corrigido.
+- **Capas das músicas da playlist** apareciam de cabeça para baixo no cartão "Tocando agora".
+- A opção de diagnóstico gráfico passa a registrar mais dados quando a placa de vídeo trava, o que ajuda nos relatórios.
+
+### Novidades
+- **Volume da playlist igualado ao da trilha do jogo:** cada música sua é abaixada automaticamente para o nível da música original; os arquivos não são alterados. MP3, M4A e FLAC já começam no volume certo. Em OGG e Opus, na primeira vez o volume se ajusta enquanto a música toca. O ajuste só abaixa: uma música mais baixa que a trilha continua como está.
+- **Spotify no lugar da música do jogo (experimental):** na aba **Playlist**, ligue **Usar o Spotify**. Abra o app do Spotify neste PC e escolha lá o que ouvir; o jogo toca, pausa e pula a faixa (**L3** ou **F8**) e mostra o cartão com a capa. Não há login no launcher: ele usa os controles de mídia do Windows.
+  - Deixe o volume dentro do Spotify em 100%, com "Normalizar volume" ligado. O jogo baixa o volume do Spotify no mixer do Windows e devolve ao pausar e ao sair.
+  - O som precisa sair neste PC. Tocando em outro aparelho (Spotify Connect), o jogo controla as faixas, mas não ajusta o volume.
+  - Se o jogo fechar com erro, o Spotify pode ficar baixo no mixer: abra o jogo de novo ou ajuste no mixer do Windows.
+
+### Agradecimentos
+- Ao **Daemon**, ao **fabioap-cpu** e ao **Radec**, pelos testes em placas AMD e pelos logs que ajudaram a encontrar os problemas maiores.
+
+### Problemas conhecidos
+- **Placas AMD:** as correções foram confirmadas por um testador. Problemas de sombras ([issue #16](https://github.com/defaultdotcfg/rushlauncher/issues/16)) continuam em investigação. Se algo ainda piscar ou travar, abra uma [issue](https://github.com/defaultdotcfg/rushlauncher/issues) com o relatório de **Ver log > Gerar relatório**.
+- O jogo travando no primeiro início em alguns PCs ([issue #17](https://github.com/defaultdotcfg/rushlauncher/issues/17)) ainda não foi resolvido.
+- A vibração dos gatilhos (DualSense e Xbox) continua desligada.
+
 ## v0.4.0 — avisos dentro do jogo, conquistas, DualSense e jogar com amigos
 
 **Como atualizar:** o próprio launcher oferece a atualização. Também dá para descompactar este zip por cima da pasta atual.

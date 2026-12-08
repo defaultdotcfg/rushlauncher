@@ -68,10 +68,15 @@ sys.path.insert(0, HERE)
 #     (Tx_sp0[25] is the pyramid, not the 1-mip 1920x1080 target as noted in 6): the blur patches of rev 6 are gone.
 # 18: VOP3 neg/abs on bitwise ops flip/clear the sign bit (100% rush aura shot up in a column above the car:
 #    its drag was an integer negation); VOP3b carry ops have no abs field.
-TRANSLATOR_REV = 18
+# 19: variable texture / sampler array indices are marked NonUniformResourceIndex (hlslc.mark_nonuniform), required by
+#    D3D12 when the index differs between lanes (AMD is strict about it).
+# 20: variable sampler array indices are clamped like the texture ones (gcn2hlsl.harden_waterfalls): AMD GPU hang.
+TRANSLATOR_REV = 20
 RETRANSLATE = {2: ('vs', 'tess'), 3: ('vs', 'ps', 'cs'), 4: ('vs', 'ps', 'cs'), 5: ('vs',), 6: ('ps',), 7: ('ps',), 8: (), 9: ('cs',), 10: ('ps', 'cs'),
                11: ('vs', 'ps', 'cs'), 12: ('vs', 'ps', 'cs'), 13: ('vs', 'ps', 'cs'), 14: ('vs', 'ps', 'cs', 'tess'),
-               15: ('cs',), 16: ('cs',), 17: ('ps', 'cs'), 18: ('ps', 'cs')}
+               15: ('cs',), 16: ('cs',), 17: ('ps', 'cs'), 18: ('ps', 'cs'),
+               19: ('vs', 'ps', 'cs', 'tess'),
+               20: ('vs', 'ps', 'cs', 'tess')}
 
 
 def say(*a):

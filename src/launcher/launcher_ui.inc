@@ -769,10 +769,10 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT *di)
         }
         return;
     }
-    bool isToggle = (id == ID_PL_ENABLE || id == ID_PL_SHUFFLE || id == ID_PL_CARDS || id == ID_VSYNC_CHK || id == ID_DISCORD_CHK || id == ID_D3DDEBUG_CHK || id == ID_VERBOSE_CHK || id == ID_GFXDIAG_CHK || id == ID_SKIPINTRO_CHK || id == ID_BTN_ADVANCED || id == ID_PROF_UNLOCK || id == ID_PROF_UNLOCKALL || id == ID_PROF_LIVERIES || id == ID_PROF_ECONOMY || id == ID_MINIMIZE_CHK);
+    bool isToggle = (id == ID_PL_ENABLE || id == ID_PL_SPOTIFY || id == ID_PL_SHUFFLE || id == ID_PL_CARDS || id == ID_VSYNC_CHK || id == ID_DISCORD_CHK || id == ID_D3DDEBUG_CHK || id == ID_VERBOSE_CHK || id == ID_GFXDIAG_CHK || id == ID_SKIPINTRO_CHK || id == ID_BTN_ADVANCED || id == ID_PROF_UNLOCK || id == ID_PROF_UNLOCKALL || id == ID_PROF_LIVERIES || id == ID_PROF_ECONOMY || id == ID_MINIMIZE_CHK);
     if (isToggle)
     {
-        bool on = id == ID_PL_ENABLE ? g_config.musicEnabled != 0 : id == ID_PL_SHUFFLE ? g_config.musicShuffle != 0 : id == ID_PL_CARDS ? g_config.overlayCards != 0 :
+        bool on = id == ID_PL_ENABLE ? g_config.musicEnabled != 0 : id == ID_PL_SPOTIFY ? g_config.musicSpotify != 0 : id == ID_PL_SHUFFLE ? g_config.musicShuffle != 0 : id == ID_PL_CARDS ? g_config.overlayCards != 0 :
                   id == ID_VSYNC_CHK ? g_vsyncOn : id == ID_DISCORD_CHK ? g_discordOn : id == ID_D3DDEBUG_CHK ? g_d3dDebugOn :
                   id == ID_VERBOSE_CHK ? g_verboseOn : id == ID_GFXDIAG_CHK ? g_gfxDiagOn : id == ID_SKIPINTRO_CHK ? g_skipIntroOn : id == ID_MINIMIZE_CHK ? g_minimizeOn : (id == ID_PROF_UNLOCK || id == ID_PROF_UNLOCKALL || id == ID_PROF_LIVERIES || id == ID_PROF_ECONOMY) ? ProfUnlockSwitchOn(id) : g_showAdvanced;
         if (id == ID_BTN_ADVANCED)
@@ -1383,6 +1383,8 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             // ... and the game's PLAYLIST options (own music, order, songs switched off in the .m3u8)
             g_config.musicEnabled = GetPrivateProfileIntW(L"Music", L"Enabled", g_config.musicEnabled, ini);
             g_config.musicShuffle = GetPrivateProfileIntW(L"Music", L"Shuffle", g_config.musicShuffle, ini);
+            g_config.musicSpotify = GetPrivateProfileIntW(L"Music", L"Spotify", g_config.musicSpotify, ini);
+            if (g_hPlSpotify) InvalidateRect(g_hPlSpotify, nullptr, TRUE);
             PlSelect(PlFindName(g_config.musicPlaylist));
             if (g_hPlEnable) InvalidateRect(g_hPlEnable, nullptr, TRUE);
             g_config.overlayCards = GetPrivateProfileIntW(L"Overlay", L"Enabled", g_config.overlayCards, ini);

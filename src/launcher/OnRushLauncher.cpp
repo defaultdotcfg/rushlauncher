@@ -133,6 +133,7 @@ struct LauncherConfig
     wchar_t photoFormat[8]; // photo mode export (F12): png or jpg
     int musicEnabled;       // play the player's own playlist in game instead of the game music
     int musicShuffle;
+    int musicSpotify;       // the Spotify desktop app in place of the game music ([Music] Spotify, spotify.inc)
     int overlayCards;   // [Overlay] Enabled: achievement / now-playing cards on screen
     wchar_t musicPlaylist[64]; // playlist name (file <launcher dir>\playlists\<name>.m3u8)
     int minimizeOnPlay;     // minimize the launcher when the game starts (restored when it closes)
@@ -240,6 +241,7 @@ static void SetDefaultConfig(LauncherConfig *cfg)
     wcscpy_s(cfg->photoFormat, 8, L"png");
     cfg->musicEnabled = 0;
     cfg->musicShuffle = 0;
+    cfg->musicSpotify = 0;
     cfg->overlayCards = 1;
     cfg->musicPlaylist[0] = L'\0';
     cfg->minimizeOnPlay = 1;
@@ -310,6 +312,7 @@ static void LoadConfigFile(const wchar_t *iniPath, LauncherConfig *cfg)
     if (_wcsicmp(cfg->photoFormat, L"jpg") != 0) wcscpy_s(cfg->photoFormat, 8, L"png");
     cfg->musicEnabled = GetPrivateProfileIntW(L"Music", L"Enabled", cfg->musicEnabled, iniPath);
     cfg->musicShuffle = GetPrivateProfileIntW(L"Music", L"Shuffle", cfg->musicShuffle, iniPath);
+    cfg->musicSpotify = GetPrivateProfileIntW(L"Music", L"Spotify", cfg->musicSpotify, iniPath);
     cfg->overlayCards = GetPrivateProfileIntW(L"Overlay", L"Enabled", cfg->overlayCards, iniPath);
     GetPrivateProfileStringW(L"Music", L"Playlist", cfg->musicPlaylist, cfg->musicPlaylist, 64, iniPath);
     cfg->onlineMode = GetPrivateProfileIntW(L"Online", L"Mode", cfg->onlineMode, iniPath);
@@ -377,6 +380,8 @@ static void SaveConfigFile(const wchar_t *iniPath, const LauncherConfig *cfg)
     WritePrivateProfileStringW(L"Music", L"Enabled", buf, iniPath);
     swprintf_s(buf, 64, L"%d", cfg->musicShuffle);
     WritePrivateProfileStringW(L"Music", L"Shuffle", buf, iniPath);
+    swprintf_s(buf, 64, L"%d", cfg->musicSpotify);
+    WritePrivateProfileStringW(L"Music", L"Spotify", buf, iniPath);
     swprintf_s(buf, 64, L"%d", cfg->overlayCards);
     WritePrivateProfileStringW(L"Overlay", L"Enabled", buf, iniPath);
     WritePrivateProfileStringW(L"Music", L"Volume", nullptr, iniPath);   // gone: the playlist follows the game music volume
@@ -639,6 +644,9 @@ static DWORD WINAPI GameSupervisorThread(LPVOID lpParam)
     swprintf_s(envBuf, 64, L"%d", cfg->d3d12Debug);
     SetEnvironmentVariableW(L"ONRUSH_D3D12_DEBUG", envBuf);
     SetEnvironmentVariableW(L"ONRUSH_GFX_DIAG", cfg->gfxDiag ? L"1" : nullptr);
+    // the diagnostic option also traces GPU work, so a hang or removed device names the shader in the log
+    SetEnvironmentVariableW(L"ONRUSH_BREADCRUMBS", cfg->gfxDiag ? L"1" : nullptr);
+    SetEnvironmentVariableW(L"ONRUSH_DRED", cfg->gfxDiag ? L"2" : nullptr);   // 2 = page faults only
     // debug mode: full bridge log + periodic frame_*.bmp captures in the game folder
     g_debugMode = cfg->verboseLog != 0;
     g_firstChanceLogged = 0;

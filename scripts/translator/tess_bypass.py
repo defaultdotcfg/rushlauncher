@@ -143,6 +143,7 @@ def build_pair(game, vs_h, ds_h, ds_path, changed_only=False):
     """Builds shaders/translated/tess_<vs>_<ds>.hlsl + .dxil.cso. Returns 'ok', 'unchanged' or raises."""
     base = os.path.join(game, 'shaders', 'translated', 'tess_%s_%s' % (vs_h, ds_h))
     text, sm6 = build(game, vs_h, ds_path)
+    text = hlslc.mark_nonuniform(text)
     if changed_only and os.path.exists(base + '.dxil.cso') and os.path.exists(base + '.hlsl'):
         if open(base + '.hlsl', encoding='utf-8').read() == text: return 'unchanged'
     open(base + '.hlsl', 'w', encoding='utf-8').write(text)

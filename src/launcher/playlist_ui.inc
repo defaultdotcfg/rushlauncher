@@ -31,11 +31,12 @@
 #define ID_PL_LIST        1052
 #define ID_PL_NAMEEDIT    1053
 #define ID_PL_REMOVE      1057
+#define ID_PL_SPOTIFY     1054
 
 enum PlStr {
     P_TAB_PLAYLIST, P_PLAYLIST, P_NEW, P_RENAME, P_DELETE, P_ENABLE, P_SHUFFLE, P_CARDS, P_ADDFILES, P_ADDFOLDER,
     P_SEARCH, P_EMPTY, P_EMPTY2, P_HINT, P_NONE, P_DEFAULTNAME, P_CONFIRM_DEL, P_NAME_EXISTS, P_SONGS,
-    P_REMOVE, P_PICK_FOLDER, P_NO_MATCH, P_NEED_PLAYLIST, P_GAME_NOTE, P_TAB_HOME, P_TAB_SETUP, P_COUNT
+    P_REMOVE, P_PICK_FOLDER, P_NO_MATCH, P_NEED_PLAYLIST, P_GAME_NOTE, P_TAB_HOME, P_TAB_SETUP, P_SPOTIFY, P_SPOTIFY_NOTE, P_COUNT
 };
 static const wchar_t *kPlStr[P_COUNT][3] = {
     { L"PLAYLIST", L"PLAYLIST", L"PLAYLIST" },
@@ -64,11 +65,15 @@ static const wchar_t *kPlStr[P_COUNT][3] = {
     { L"Selecione uma pasta com músicas", L"Select a folder with music", L"Selecciona una carpeta con música" },
     { L"Nenhuma música encontrada para \"%ls\"", L"No songs match \"%ls\"", L"Ninguna canción coincide con \"%ls\"" },
     { L"Crie uma playlist primeiro (botão Nova).", L"Create a playlist first (New button).", L"Crea una playlist primero (botón Nueva)." },
-    { L"No jogo, a playlist toca no lugar da música original, no mesmo volume (Volume da música do jogo). Em Configurações > Playlist dá para trocar a ordem e ligar ou desligar cada música.",
-      L"In game, the playlist plays in place of the original music, at the same volume (the game's Music volume). Settings > Playlist changes the order and switches each song on or off.",
-      L"En el juego, la playlist suena en lugar de la música original, al mismo volumen (Volumen de la música del juego). En Ajustes > Playlist se cambia el orden y se activa o desactiva cada canción." },
+    { L"A playlist toca no lugar da música original, com o volume de cada faixa igualado ao da trilha do jogo. Em Configurações > Playlist, no jogo, dá para trocar a ordem e ligar ou desligar músicas.",
+      L"The playlist plays in place of the original music, each song evened out to the level of the game's soundtrack. In game, Settings > Playlist changes the order and switches songs on or off.",
+      L"La playlist suena en lugar de la música original, con cada canción igualada al volumen de la banda sonora del juego. En el juego, Ajustes > Playlist cambia el orden y activa o desactiva canciones." },
     { L"Jogar", L"Play", L"Jugar" },
     { L"Perfis", L"Profiles", L"Perfiles" },
+    { L"Usar o Spotify (experimental)", L"Use Spotify (experimental)", L"Usar Spotify (experimental)" },
+    { L"Abra o app do Spotify neste PC, com o volume dele em 100%, e escolha lá o que ouvir. O jogo toca, pausa e pula (L3 ou F8). Não precisa de login no launcher.",
+      L"Open the Spotify app on this PC, with its volume at 100%, and pick what to play there. The game plays, pauses and skips (L3 or F8). No sign-in in the launcher.",
+      L"Abre la app de Spotify en este PC, con su volumen al 100%, y elige allí qué escuchar. El juego reproduce, pausa y salta (L3 o F8). No hace falta iniciar sesión en el launcher." },
 };
 static const wchar_t *PT(PlStr s) { return kPlStr[s][g_uiLang]; }
 
@@ -89,7 +94,7 @@ static HWND g_hTabHome = nullptr, g_hTabSettings = nullptr, g_hTabPlaylist = nul
 static HWND g_hPlCombo = nullptr, g_hPlNew = nullptr, g_hPlRename = nullptr, g_hPlDelete = nullptr;
 static HWND g_hPlEnable = nullptr, g_hPlShuffle = nullptr, g_hPlCards = nullptr, g_hPlAddFiles = nullptr, g_hPlAddFolder = nullptr;
 static HWND g_hPlSearch = nullptr, g_hPlList = nullptr, g_hPlNameEdit = nullptr;
-static HWND g_hPlRemove = nullptr;
+static HWND g_hPlRemove = nullptr, g_hPlSpotify = nullptr;
 
 // ---- files -----------------------------------------------------------------------------------
 static void PlDir(wchar_t *out) { swprintf_s(out, MAX_PATH, L"%ls\\playlists", g_exeDir); }
@@ -485,10 +490,11 @@ static void PlCreateControls(HWND hwnd)
     g_hPlRename = CreateWindowW(L"BUTTON", L"", od, X + bw + 8, 118, bw, 30, hwnd, (HMENU)ID_PL_RENAME, nullptr, nullptr);
     g_hPlDelete = CreateWindowW(L"BUTTON", L"", od, X + 2 * (bw + 8), 118, bw, 30, hwnd, (HMENU)ID_PL_DELETE, nullptr, nullptr);
     g_hPlEnable = CreateWindowW(L"BUTTON", L"", od, X, 162, W, 24, hwnd, (HMENU)ID_PL_ENABLE, nullptr, nullptr);
-    g_hPlShuffle = CreateWindowW(L"BUTTON", L"", od, X, 188, W, 24, hwnd, (HMENU)ID_PL_SHUFFLE, nullptr, nullptr);
-    g_hPlCards = CreateWindowW(L"BUTTON", L"", od, X, 214, W, 24, hwnd, (HMENU)ID_PL_CARDS, nullptr, nullptr);
-    g_hPlAddFiles = CreateWindowW(L"BUTTON", L"", od, X, 246, HALF, 30, hwnd, (HMENU)ID_PL_ADDFILES, nullptr, nullptr);
-    g_hPlAddFolder = CreateWindowW(L"BUTTON", L"", od, X + HALF + 12, 246, HALF, 30, hwnd, (HMENU)ID_PL_ADDFOLDER, nullptr, nullptr);
+    g_hPlSpotify = CreateWindowW(L"BUTTON", L"", od, X, 188, W, 24, hwnd, (HMENU)ID_PL_SPOTIFY, nullptr, nullptr);
+    g_hPlShuffle = CreateWindowW(L"BUTTON", L"", od, X, 214, W, 24, hwnd, (HMENU)ID_PL_SHUFFLE, nullptr, nullptr);
+    g_hPlCards = CreateWindowW(L"BUTTON", L"", od, X, 240, W, 24, hwnd, (HMENU)ID_PL_CARDS, nullptr, nullptr);
+    g_hPlAddFiles = CreateWindowW(L"BUTTON", L"", od, X, 272, HALF, 30, hwnd, (HMENU)ID_PL_ADDFILES, nullptr, nullptr);
+    g_hPlAddFolder = CreateWindowW(L"BUTTON", L"", od, X + HALF + 12, 272, HALF, 30, hwnd, (HMENU)ID_PL_ADDFOLDER, nullptr, nullptr);
 
     // song list over the art
     g_hPlSearch = CreateWindowW(L"EDIT", L"", WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL, 244, 75, UI_HERO_W - 268 - 100, 20, hwnd, (HMENU)ID_PL_SEARCH, nullptr, nullptr);
@@ -520,6 +526,7 @@ static void PlApplyLanguage()
     SetWindowTextW(g_hPlDelete, PT(P_DELETE));
     SetWindowTextW(g_hPlEnable, PT(P_ENABLE));
     SetWindowTextW(g_hPlShuffle, PT(P_SHUFFLE));
+    SetWindowTextW(g_hPlSpotify, PT(P_SPOTIFY));
     SetWindowTextW(g_hPlCards, PT(P_CARDS));
     SetWindowTextW(g_hPlAddFiles, PT(P_ADDFILES));
     SetWindowTextW(g_hPlAddFolder, PT(P_ADDFOLDER));
@@ -549,7 +556,7 @@ static void PlUpdateVisibility(HWND hwnd)
     HWND adv[] = { g_hD3DDebugChk, g_hVerboseChk, g_hGfxDiagChk };
     for (HWND h : adv) if (h) ShowWindow(h, settingsPage && g_showAdvanced ? SW_SHOW : SW_HIDE);
     HWND plc[] = { g_hPlNew, g_hPlRename, g_hPlDelete, g_hPlEnable, g_hPlShuffle, g_hPlCards, g_hPlAddFiles, g_hPlAddFolder,
-                   g_hPlSearch, g_hPlRemove };
+                   g_hPlSearch, g_hPlRemove, g_hPlSpotify };
     for (HWND h : plc) ShowWindow(h, p);
     ShowWindow(g_hPlCombo, pl && !g_plEditing ? SW_SHOW : SW_HIDE);
     ShowWindow(g_hPlNameEdit, pl && g_plEditing ? SW_SHOW : SW_HIDE);
@@ -634,8 +641,8 @@ static void PlDrawPanel(HDC hdc)
     TextOutW(hdc, X, 58, PT(P_PLAYLIST), (int)wcslen(PT(P_PLAYLIST)));
     if (g_plEditing) { RECT r = { X, 78, X + W, 110 }; FillRound(hdc, r, 8, COLOR_BG_INPUT, COLOR_ACCENT_ORANGE); }
     SetTextColor(hdc, COLOR_TEXT_MUTED);
-    RECT note = { X, 278, X + W, 400 };
-    DrawTextW(hdc, PT(P_GAME_NOTE), -1, &note, DT_LEFT | DT_WORDBREAK);
+    RECT note = { X, 312, X + W, 440 };
+    DrawTextW(hdc, PT(g_config.musicSpotify ? P_SPOTIFY_NOTE : P_GAME_NOTE), -1, &note, DT_LEFT | DT_WORDBREAK);
 }
 
 // One row: title (+ duration on the right), artist · file name below.
@@ -758,7 +765,11 @@ static bool PlHandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, L
         case ID_PL_RENAME: if (g_plCur >= 0) PlBeginEdit(false); *res = 0; return true;
         case ID_PL_DELETE: PlDeleteCurrent(hwnd); *res = 0; return true;
         case ID_PL_ENABLE:
-            g_config.musicEnabled = !g_config.musicEnabled; InvalidateRect((HWND)lParam, nullptr, TRUE); SaveIni(); *res = 0; return true;
+            g_config.musicEnabled = !g_config.musicEnabled; if (g_config.musicEnabled) g_config.musicSpotify = 0;
+            InvalidateRect((HWND)lParam, nullptr, TRUE); InvalidateRect(g_hPlSpotify, nullptr, TRUE); InvalidateRect(hwnd, nullptr, FALSE); SaveIni(); *res = 0; return true;
+        case ID_PL_SPOTIFY:
+            g_config.musicSpotify = !g_config.musicSpotify; if (g_config.musicSpotify) g_config.musicEnabled = 0;
+            InvalidateRect((HWND)lParam, nullptr, TRUE); InvalidateRect(g_hPlEnable, nullptr, TRUE); InvalidateRect(hwnd, nullptr, FALSE); SaveIni(); *res = 0; return true;
         case ID_PL_SHUFFLE:
             g_config.musicShuffle = !g_config.musicShuffle; InvalidateRect((HWND)lParam, nullptr, TRUE); SaveIni(); *res = 0; return true;
         case ID_PL_CARDS:
