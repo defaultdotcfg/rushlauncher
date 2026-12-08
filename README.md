@@ -18,13 +18,15 @@
   <a href="https://github.com/defaultdotcfg/rushlauncher/issues">Reportar um bug</a>
 </p>
 
+![Corrida no ONRUSH rodando no PC](docs/images/race.jpg)
+
 > [!IMPORTANT]
-> O RushLauncher **não contêm nenhum arquivo do jogo**. Para jogar, você precisa da **sua própria cópia** do pacote do jogo. Os shaders são lidos e traduzidos na sua máquina, a partir dessa cópia.
+> O RushLauncher **não contém nenhum arquivo do jogo**. Para jogar, você precisa da **sua própria cópia** do pacote do jogo. Os shaders são lidos e traduzidos na sua máquina, a partir dessa cópia.
 
 > [!NOTE]
 > Este é um **projeto de hobby**, feito no meu tempo livre, **sem manutenção ativa** e **sem cronograma de atualizações**: novas versões saem quando (e se) houver tempo. Pull requests são bem-vindos, mas **provavelmente não serão revisados**.
 
-**Conteúdo:** [O que é](#o-que-é-o-rushlauncher) · [Destaques](#destaques) · [Download](#download) · [Início rápido](#início-rápido) · [Controles](#controles) · [Configurações](#configurações) · [Dicas](#dicas) · [Perguntas frequentes](#perguntas-frequentes-e-problemas) · [Próximos passos](#próximos-passos) · [Para desenvolvedores](#para-desenvolvedores) · [Créditos](#créditos) · [Licença](#licença) · [Aviso legal](#aviso-legal)
+**Conteúdo:** [O que é](#o-que-é-o-rushlauncher) · [Destaques](#destaques) · [No jogo](#no-jogo) · [O launcher](#o-launcher) · [Download](#download) · [Início rápido](#início-rápido) · [Controles](#controles) · [Configurações](#configurações) · [Dicas](#dicas) · [Perguntas frequentes](#perguntas-frequentes-e-problemas) · [Próximos passos](#próximos-passos) · [Para desenvolvedores](#para-desenvolvedores) · [Créditos](#créditos) · [Licença](#licença) · [Aviso legal](#aviso-legal)
 
 ## O que é o RushLauncher?
 
@@ -35,16 +37,68 @@ O launcher cuida de tudo: prepara o jogo a partir da sua cópia, aplica o patch 
 ## Destaques
 
 - **Nativo no Windows.** O código do jogo roda direto na CPU. Os gráficos usam Direct3D 12.
-- **Shaders preparados uma vez.** Na primeira vez, o launcher lê os shaders direto dos pacotes do jogo, traduz e compila tudo de uma vez, com uma barra de progresso. O jogo não precisa ser aberto para isso.
-- **Sem duplicar o jogo.** Os pacotes grandes (`dat\`, ~34 GB) ficam na sua cópia e são ligados por atalhos (junctions). Só ~60 MB são copiados.
-- **Versão final do jogo.** Se a sua cópia for a 1.0.64980.34, o launcher aplica o patch 1.80.100.100 sozinho.
-- **Controle ou teclado.** Controles de Xbox funcionam direto. O teclado também serve de controle, com as teclas configuráveis na aba **Controles**.
-- **Perfis.** Vários jogadores, cada um com o próprio save e as próprias horas de jogo.
-- **Playlist própria.** Suas músicas tocam no lugar da trilha do jogo, no mesmo volume dela, seguindo o jogo (param no carregamento e na pausa). As playlists são montadas na aba **Playlist**; no jogo, **Configurações > Playlist** escolhe entre a música do jogo, a playlist ou o Spotify, a ordem e quais músicas tocam.
-- **Spotify (experimental).** Na aba **Playlist**, **Usar o Spotify** faz o app do Spotify aberto no PC tocar no lugar da trilha; o jogo toca, pausa e pula as faixas, sem login no launcher.
-- **Modo foto.** **F12** salva a imagem do jogo sem a interface, em PNG ou JPG. A aba **Fotos** mostra a galeria.
-- **Atualização automática.** O launcher procura novas versões no GitHub e se atualiza sozinho, mantendo configurações, saves e shaders.
-- **Discord Rich Presence**, idiomas do texto e da voz do jogo, e launcher em português, inglês e espanhol.
+- **Preparação automática.** Os shaders são lidos dos pacotes do jogo, traduzidos e compilados uma vez, com barra de progresso. Os pacotes grandes (`dat\`, ~34 GB) não são duplicados, e quem tem a versão 1.0.64980.34 recebe o patch 1.80.100.100.
+- **Opções gráficas de PC.** Qualidades de Ultra baixa a Ultra e as de console, limite de quadros de 30 a 240 FPS, proporções 16:10, 21:9 e 32:9, FSR 3.1/4 e NVIDIA DLSS.
+- **Controle, teclado e mouse.** Controles de Xbox e DualSense (USB), teclado configurável e mouse nos menus e na câmera.
+- **Jogar com amigos.** Salas de um PC para o outro, pela rede local ou pela internet.
+- **Sua música.** Playlist própria ou Spotify (experimental) no lugar da trilha do jogo.
+- **Cartões na tela** para conquistas e para a música que começa a tocar.
+- **Perfis**, cada um com o próprio save, e economia offline (experimental).
+- **Modo foto** (**F12**) com galeria no launcher, **atualização automática**, Discord Rich Presence e launcher em português, inglês e espanhol.
+
+## No jogo
+
+<p>
+  <img src="docs/images/race-rush.jpg" width="49%" alt="Rush ativado numa pista de terra">
+  <img src="docs/images/race-water.jpg" width="49%" alt="Buggy atravessando a água na praia">
+</p>
+<p>
+  <img src="docs/images/race-loop.jpg" width="49%" alt="Carro saindo de um túnel de metal">
+  <img src="docs/images/race-beach.jpg" width="49%" alt="Moto na praia com outros pilotos à frente">
+</p>
+
+![Menu principal do jogo](docs/images/menu.jpg)
+
+### Opções gráficas
+
+**Configurações > Gráficos**, no próprio jogo e no menu de pausa:
+
+- **Qualidade gráfica:** de Ultra baixa a Ultra, ou as configurações dos consoles (Xbox One, Xbox One X, PS4 e PS4 Pro).
+- **Upscaler:** TAA (o original), AMD FSR 3.1 / FSR 4 ou NVIDIA DLSS (placas RTX).
+- **Tela:** sem bordas, janela ou tela cheia; 16:9, 16:10, 21:9 e 32:9; V-Sync e limite de quadros.
+- **Ajustes detalhados:** resolução interna, sombras, cenário, veículos, tesselação, névoa, efeitos de luz e detritos.
+
+![Opções gráficas dentro do jogo](docs/images/ingame-graphics.jpg)
+
+O jogo também ganhou as câmeras de **capô** e **cockpit**, as páginas **Vozes e texto**, **Playlist** e **Mudar usuário** nas configurações e a opção **Sair** no menu principal.
+
+### Música e cartões na tela
+
+- Um cartão mostra a música que começa a tocar, seja da trilha licenciada, da sua playlist ou do Spotify. As conquistas desbloqueadas aparecem do mesmo jeito.
+- **Playlist própria:** monte na aba **Playlist**. As músicas tocam no volume da trilha do jogo e param no carregamento e na pausa.
+- **Spotify (experimental):** ligue **Usar o Spotify** e deixe o app aberto neste PC. O jogo toca, pausa e pula as faixas, sem login no launcher.
+- **L3** (clique do analógico esquerdo) ou **F8** pula para a próxima música.
+
+![Cartão "Tocando agora" com uma música da trilha](docs/images/now-playing.jpg)
+
+### Jogar com amigos
+
+Na aba **Online** do launcher, escolha **Criar sala** ou **Entrar em uma sala**. As salas da sua rede aparecem sozinhas. Com todos na sala, o anfitrião abre o **Jogo personalizado** e começa a corrida.
+
+Pela internet, o roteador do anfitrião precisa liberar a porta **UDP 1337**; outra opção é uma rede virtual, como Radmin VPN ou ZeroTier.
+
+## O launcher
+
+<p>
+  <img src="docs/images/launcher-settings.png" width="49%" alt="Aba Configurações, com as opções gráficas">
+  <img src="docs/images/launcher-playlist.png" width="49%" alt="Aba Playlist">
+</p>
+<p>
+  <img src="docs/images/launcher-controls.png" width="49%" alt="Aba Controles">
+  <img src="docs/images/launcher-profiles.png" width="49%" alt="Aba Perfis">
+</p>
+
+Ele também mostra se achou o jogo base e a atualização final, e em **Ver log > Gerar relatório** junta os logs, as configurações e as capturas num `.zip` para reportar um problema.
 
 ## Download
 
@@ -65,15 +119,15 @@ O que mudou em cada versão está no [CHANGELOG](CHANGELOG.md).
 - Windows 10 ou 11, 64 bits.
 - GPU com Direct3D 12 (feature level 12_0) e driver atualizado.
 - A sua cópia do jogo: o pacote extraído do ONRUSH para Xbox One (a pasta com `Mount\` e `EmbeddedXvd\`). Se ela for a versão 1.0.64980.34, também a pasta do patch da versão 1.80.100.100.
-- Espaço: ~36 GB para o jogo preparado com o patch e shaders traduzidos. 
+- Espaço: ~36 GB para o jogo preparado com o patch e shaders traduzidos.
 
 ## Início rápido
 
-1. Extraia o zip nem qualquer pasta.
+1. Extraia o zip em qualquer pasta.
 2. Abra o `RushLauncher.exe` e escolha a pasta da sua cópia do jogo (o pacote extraído, com `Mount\` e `EmbeddedXvd\`).
 3. Se a cópia não estiver na versão final, o launcher pede a pasta do patch 1.80.100.100 e aplica as diferenças. Os pacotes novos são **movidos** da pasta do patch para a cópia: no mesmo disco, isso é instantâneo e não ocupa espaço extra.
-4. O launcher prepara o jogo na própria pasta: copia o executável e os arquivos pequenos, liga `dat\` e `EmbeddedXvd\` à sua cópia e cria o `onrush-pc.exe`. A sua cópia não é alterada.
-5. Aperte **JOGAR**. Na primeira vez aparece **Preparando shaders**: o launcher lê os shaders dos pacotes do jogo, traduz e compila tudo, e só então abre o jogo. Leva alguns minutos (cerca de 3 minutos numa CPU de 8 núcleos e 16 threads, mais a leitura dos pacotes) e acontece uma vez só. Ela só se repete se os pacotes do jogo mudarem ou se uma versão nova do tradutor precisar.
+4. O launcher prepara o jogo na própria pasta: copia o executável e os arquivos pequenos (~60 MB), liga `dat\` e `EmbeddedXvd\` à sua cópia por atalhos (junctions) e cria o `onrush-pc.exe`. A sua cópia não é alterada.
+5. Aperte **JOGAR**. Na primeira vez aparece **Preparando shaders**: o launcher lê os shaders dos pacotes do jogo, traduz e compila tudo, e só então abre o jogo. Leva alguns minutos e acontece uma vez só. Ela só se repete se os pacotes do jogo mudarem ou se uma versão nova do tradutor precisar.
 6. O botão **Pular** abre o jogo na hora. O que faltou é feito no próximo JOGAR.
 
 Pela linha de comando, `RushLauncher.exe -setup "D:\caminho\do\pacote"` prepara o jogo sem passar pela interface.
@@ -84,7 +138,10 @@ O launcher procura novas versões ao abrir (e no botão **Verificar atualizaçõ
 
 ## Controles
 
-Controles de Xbox (XInput) funcionam direto. O teclado também funciona como um controle de Xbox, ao mesmo tempo que o controle de verdade, e só é lido enquanto a janela do jogo está em foco.
+- **Xbox (XInput):** funciona direto.
+- **DualSense (PS5) por USB:** o jogo lê o controle sem Steam Input nem DS4Windows e mostra os botões ✕ ○ □ △. Na aba **Controles** dá para fixar os ícones (Xbox ou PlayStation) e escolher como o controle é lido.
+- **Mouse:** nos menus, passar por cima seleciona, o clique confirma, o botão direito volta e a roda sobe e desce. Na corrida, ele gira a câmera.
+- **Teclado:** funciona como um controle de Xbox, ao mesmo tempo que o controle de verdade, e só é lido enquanto a janela do jogo está em foco.
 
 ### Mapeamento padrão do teclado
 
@@ -99,7 +156,7 @@ Controles de Xbox (XInput) funcionam direto. O teclado também funciona como um 
 | Voltar | B | Esc | Backspace |
 | — | X | X | — |
 | — | Y | Y | — |
-| — | LB / RB | Q / E | — |
+| Trocar câmera (RB) | LB / RB | Q / E | — |
 | — | View | Tab | — |
 | Pausa | Menu | F1 | — |
 | — | L3 / R3 (clique dos analógicos) | sem tecla | — |
@@ -121,6 +178,7 @@ Cada ação aceita duas teclas, e uma tecla pode servir para mais de uma ação.
 
 | Atalho | Ação |
 |---|---|
+| **F8** ou **L3** | Próxima música (playlist ou Spotify) |
 | **F12** | Foto sem interface (pasta `fotos\`) |
 | **F11** | Salva os próximos 12 quadros como BMP (útil para reportar falhas de imagem) |
 | **Alt+Enter** | Alterna entre janela e tela cheia sem bordas |
@@ -133,8 +191,8 @@ Cada ação aceita duas teclas, e uma tecla pode servir para mais de uma ação.
 
 | Opção | Escolhas | Padrão |
 |---|---|---|
-| Resolução | 1280 × 720, 1920 × 1080, 2560 × 1440, 3840 × 2160 | 1920 × 1080 |
 | Modo de tela | Sem bordas, Janela, Tela cheia | Sem bordas |
+| Proporção de tela e resolução | 16:9, 16:10, 21:9 ou 32:9, com as resoluções de cada uma | 1920 × 1080 |
 | Sincronização vertical (VSync) | Ligada ou desligada | Ligada |
 | Idioma do texto | Automático (sistema) ou um idioma do jogo | Automático |
 | Idioma da voz | Igual ao texto ou um idioma do jogo | Igual ao texto |
@@ -144,14 +202,27 @@ Cada ação aceita duas teclas, e uma tecla pode servir para mais de uma ação.
 | Pasta do jogo / Pasta de saves | Qualquer pasta | Pasta do launcher |
 | Idioma do launcher | Português, English, Español | Português |
 | Tema do launcher | Escuro ou Claro (muda na hora) | Escuro |
-| Minimizar o launcher ao jogar | O launcher minimiza quando o jogo abre e volta quando ele fecha | Desligado |
+| Minimizar o launcher ao jogar | O launcher minimiza quando o jogo abre e volta quando ele fecha | Ligado |
+
+As opções de **Gráficos** (as mesmas de dentro do jogo) ficam na mesma aba: o que muda num lugar aparece no outro.
 
 | Opção avançada | Para que serve |
 |---|---|
 | Camada de depuração do Direct3D 12 | Diagnóstico de erros gráficos (deixa o jogo mais lento) |
 | Modo de depuração | Log completo e capturas BMP de quadros, para reportar problemas |
+| Diagnóstico gráfico | Anota no log em qual etapa do desenho um defeito aparece |
 
-A aba **Perfis** cria, renomeia e exclui perfis (o nome do perfil é o nome do jogador). Cada perfil tem dois interruptores, aplicados só enquanto o jogo roda (o save não é alterado): **Desbloquear cosméticos** e **Desbloquear tudo (cosméticos e eventos)**.
+</details>
+
+<details>
+<summary>Perfis (aba <b>Perfis</b>)</summary>
+
+A aba cria, renomeia e exclui perfis (o nome do perfil é o nome do jogador). Cada perfil tem o próprio save e as próprias horas de jogo, e também:
+
+- **Desbloquear cosméticos** e **Desbloquear tudo (cosméticos e eventos)**, aplicados só enquanto o jogo roda (o save não é alterado).
+- **Economia offline (experimental):** substitui os dois desbloqueios; os itens ganhos ficam no perfil. Não altera os saves de versões anteriores.
+
+As pinturas exclusivas de console (Xbox e PlayStation) ficam sempre liberadas.
 
 </details>
 
@@ -161,6 +232,7 @@ A aba **Perfis** cria, renomeia e exclui perfis (o nome do perfil é o nome do j
 - Guarde a sua cópia do jogo no mesmo disco do launcher: os atalhos e o patch ficam instantâneos.
 - Depois de atualizar o driver de vídeo, o primeiro JOGAR remonta o cache de pipelines (alguns segundos).
 - A tela cheia sem bordas é a mais estável. Use **Alt+Enter** para trocar sem fechar o jogo.
+- Com o Spotify, deixe o volume dentro dele em 100% e "Normalizar volume" ligado.
 
 ## Perguntas frequentes e problemas
 
@@ -168,7 +240,7 @@ A aba **Perfis** cria, renomeia e exclui perfis (o nome do perfil é o nome do j
 
 **Funciona com a versão 1.0.64980.34?** Funciona depois do patch 1.80.100.100, que o launcher aplica sozinho se você indicar a pasta do patch.
 
-**A preparação de shaders vai rodar toda vez?** Não. Ela roda na primeira vez, quando os pacotes do jogo mudam ou quando uma versão nova do launcher traz um tradutor corrigido. Nos outros casos, o JOGAR abre o jogo em cerca de 1 segundo.
+**A preparação de shaders vai rodar toda vez?** Não. Ela roda na primeira vez, quando os pacotes do jogo mudam ou quando uma versão nova do launcher traz um tradutor corrigido.
 
 **Placa de vídeo AMD: flashes, imagem corrompida ou travamento.** A v0.4.1 corrige a imagem piscando em 1920x1080 e o travamento da placa durante a corrida; atualize e deixe a preparação dos shaders terminar. Problemas de sombras continuam em investigação. Se algo ainda acontecer, abra uma [issue](https://github.com/defaultdotcfg/rushlauncher/issues) com o relatório de **Ver log > Gerar relatório**.
 
@@ -187,11 +259,13 @@ A aba **Perfis** cria, renomeia e exclui perfis (o nome do perfil é o nome do j
 
 1. Ligue o **Modo de depuração** nas opções avançadas e reproduza o problema.
 2. Se for um problema de imagem, aperte **F11** na hora.
-3. Abra uma [issue](https://github.com/defaultdotcfg/rushlauncher/issues) com o que aconteceu, os logs `onrush_launcher.log` e `onrush_d3d12_x.log`, as capturas `frame_*_backbuffer.bmp` e o modelo da sua GPU.
+3. Clique em **Ver log > Gerar relatório** e abra uma [issue](https://github.com/defaultdotcfg/rushlauncher/issues) com o `.zip` gerado, o que aconteceu e o modelo da sua GPU.
 
 ## Próximos passos
 
-- Corrigir os efeitos visuais que ainda faltam ou aparecem errados (partículas, aura do Rush, efeitos de água).
+- Corrigir os efeitos visuais que ainda faltam ou aparecem errados, como as sombras em placas AMD ([issue #16](https://github.com/defaultdotcfg/rushlauncher/issues/16)).
+- Resolver o travamento no primeiro início em alguns PCs ([issue #17](https://github.com/defaultdotcfg/rushlauncher/issues/17)).
+- Trazer de volta a vibração dos gatilhos (DualSense e Xbox).
 - Otimizar o desempenho e a preparação de shaders.
 
 Sem datas: as versões saem quando estiverem prontas.
@@ -203,7 +277,7 @@ Sem datas: as versões saem quando estiverem prontas.
 | Pasta | Conteúdo |
 |---|---|
 | `src/launcher` | `RushLauncher.exe`: prepara o jogo, aplica o patch, extrai e traduz os shaders, perfis, fotos, configurações, Discord e atualização automática |
-| `src/d3d12_x` | Ponte D3D12.X (Xbox) → D3D12 de PC: PSOs, descritores, tradução de shaders, ESRAM, modo foto, música |
+| `src/d3d12_x` | Ponte D3D12.X (Xbox) → D3D12 de PC: PSOs, descritores, tradução de shaders, ESRAM, modo foto, música, cartões na tela e jogo em rede |
 | `src/kernelx`, `src/combase`, `src/EtwPlus`, `src/MMDevAPI` | Substitutos das bibliotecas do sistema do console |
 | `scripts/translator` | Tradutor GCN → HLSL (`gcn2hlsl.py`), bypass de tesselação e compilação com o DXC; `translate_all.py` é o ponto de entrada |
 | `scripts/build_translator.ps1` | Empacota o tradutor como `translator\olauncher-translator.exe` (PyInstaller) com o DXC do Windows SDK |
@@ -211,6 +285,7 @@ Sem datas: as versões saem quando estiverem prontas.
 | `scripts/fetch_upscalers.ps1` | Baixa (versão fixa, conferida por hash) os arquivos do AMD FidelityFX SDK (FSR 3.1/4) e do NVIDIA DLSS SDK em `deps\upscalers\`; o `build.ps1` chama sozinho |
 | `src/rl_dlss` | `rl_dlss.dll`: o DLSS fica num módulo à parte, porque o SDK da NVIDIA não é livre (ver `THIRD_PARTY.md`) |
 | `scripts/stage.ps1` | Monta a pasta jogável juntando a sua cópia do jogo com os binários |
+| `tools/onrush_viewer` | [OnRush Viewer](tools/onrush_viewer/README.md): vê os veículos direto dos arquivos do jogo, troca peças e pinturas |
 
 A preparação de shaders tem três partes:
 1. **Extração.** O launcher lê os pacotes `dat\*.dat` (fluxos LZ4) e grava cada shader (VS, PS, CS e pares de tesselação) em `shaders\`, com o mesmo nome que a ponte usa.
@@ -251,7 +326,7 @@ Para traduzir os shaders sem o launcher (com Python e o Windows SDK): `python sc
 | [DirectXShaderCompiler](https://github.com/microsoft/DirectXShaderCompiler) | Compila os shaders traduzidos (vai no zip, em `translator\`) | NCSA + MIT; `dxil.dll` sob a licença da Microsoft que acompanha o DXC |
 | [Python](https://www.python.org) e [PyInstaller](https://pyinstaller.org) | Executam o tradutor empacotado | PSF; bootloader GPL com exceção |
 
-Obrigado ao **Daemon**, ao **fabioap-cpu** e ao **Radec** pelos testes em placas AMD e pelos logs que ajudaram a encontrar os problemas.
+Obrigado ao **Daemon**, ao **fabioap-cpu** e ao **Radec** pelos testes em placas AMD e pelos logs que ajudaram a encontrar os problemas. Obrigado também à equipe do **Project Rusher** (**Daemon**, **Nanza** e **MakaMi3rda**).
 
 Os textos das licenças estão em `licenses\` e, no zip, em `translator\licenses\`. Detalhes em [THIRD_PARTY.md](THIRD_PARTY.md).
 
@@ -261,7 +336,7 @@ Distribuído sob a **GPL-3.0** (`LICENSE`), compatível com o código de terceir
 
 ## Aviso legal
 
-ONRUSH é marca registrada da Codemasters e da Electronic Arts. Xbox e Direct3D são marcas da Microsoft. Este projeto não é afiliado, patrocinado nem endossado por nenhuma delas. Nenhum arquivo do jogo ou do software do sistema do Xbox One está incluído: o código-fonte contém só o necessário para interoperar com eles (layouts de funções e estruturas, mapeamentos e hashes de shaders).
+ONRUSH é marca registrada da Codemasters e da Electronic Arts. Xbox e Direct3D são marcas da Microsoft. Este projeto não é afiliado, patrocinado nem endossado por nenhuma delas. Nenhum arquivo do jogo ou do software do sistema do Xbox One está incluído: o código-fonte contém só o necessário para interoperar com eles (layouts de funções e estruturas, mapeamentos e hashes de shaders). As capturas de tela mostram o jogo, cujos direitos são dos seus donos.
 
 ## Notas
 

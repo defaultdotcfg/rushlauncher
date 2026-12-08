@@ -18,13 +18,15 @@
   <a href="https://github.com/defaultdotcfg/rushlauncher/issues">Report a Bug</a>
 </p>
 
+![ONRUSH race running on PC](docs/images/race.jpg)
+
 > [!IMPORTANT]
 > RushLauncher **does not include any game files**. To play, you must provide **your own copy** of the game package. Shaders are read and translated locally on your machine from that copy.
 
 > [!NOTE]
 > This is a **hobby project**, developed in my spare time, with **no active maintenance** and **no release schedule**: new versions will be released whenever (and if) time allows. Pull requests are welcome, but **they are unlikely to be reviewed**.
 
-**Contents:** [What is RushLauncher?](#what-is-rushlauncher) · [Features](#features) · [Download](#download) · [Quick Start](#quick-start) · [Controls](#controls) · [Settings](#settings) · [Tips](#tips) · [FAQ & Troubleshooting](#faq--troubleshooting) · [Roadmap](#roadmap) · [For Developers](#for-developers) · [Credits](#credits) · [License](#license) · [Legal Notice](#legal-notice)
+**Contents:** [What is RushLauncher?](#what-is-rushlauncher) · [Features](#features) · [In Game](#in-game) · [The Launcher](#the-launcher) · [Download](#download) · [Quick Start](#quick-start) · [Controls](#controls) · [Settings](#settings) · [Tips](#tips) · [FAQ & Troubleshooting](#faq--troubleshooting) · [Roadmap](#roadmap) · [For Developers](#for-developers) · [Credits](#credits) · [License](#license) · [Legal Notice](#legal-notice)
 
 ## What is RushLauncher?
 
@@ -35,16 +37,70 @@ The launcher handles everything: preparing the game from your copy, applying the
 ## Features
 
 - **Native Windows support.** The game's code runs directly on the CPU. Graphics are rendered using Direct3D 12.
-- **Shaders compiled ahead of time.** On the first run, the launcher reads shaders directly from the game packages, translates them, and compiles everything in one go, with a progress bar. You don't need to launch the game to do this.
-- **No duplicate game files.** Large packages (`dat\`, approximately 34 GB) remain in your original copy and are linked using directory junctions. Only about 60 MB of data is copied.
-- **Final game version.** If your copy is version 1.0.64980.34, the launcher automatically applies the 1.80.100.100 patch.
-- **Controller or keyboard.** Xbox controllers work out of the box. The keyboard can also be used as a controller, with configurable keys in the **Controls** tab.
-- **Multiple profiles.** Multiple players can have their own saves and playtime.
-- **Custom playlist.** Your own music plays instead of the game's soundtrack, at the same level, and follows the game's state (pausing during loading screens and when the game is paused). Create playlists in the **Playlist** tab. In-game, go to **Settings > Playlist** to switch between the original soundtrack, your playlist or Spotify, choose the playback order, and select which tracks to play.
-- **Spotify (experimental).** In the **Playlist** tab, **Use Spotify** makes the Spotify app open on your PC play instead of the soundtrack; the game plays, pauses and skips tracks, with no sign-in in the launcher.
-- **Photo mode.** Press **F12** to capture screenshots without the HUD, in PNG or JPG format. The **Photos** tab provides access to your gallery.
-- **Automatic updates.** The launcher checks GitHub for new releases and updates itself automatically, preserving your settings, saves, and shaders.
-- **Discord Rich Presence**, support for the game's text and voice languages, and a launcher interface available in Portuguese, English, and Spanish.
+- **Automatic setup.** Shaders are read from the game packages, translated and compiled once, with a progress bar. The large packages (`dat\`, ~34 GB) are not duplicated, and version 1.0.64980.34 gets the 1.80.100.100 patch.
+- **PC graphics options.** Quality levels from Very Low to Ultra plus the console ones, a 30 to 240 FPS limit, 16:10, 21:9 and 32:9 aspect ratios, FSR 3.1/4 and NVIDIA DLSS.
+- **Controller, keyboard and mouse.** Xbox and DualSense (USB) controllers, rebindable keyboard, and mouse in menus and for the camera.
+- **Play with friends.** PC-to-PC rooms, over your local network or the internet.
+- **Your music.** Your own playlist or Spotify (experimental) instead of the game's soundtrack.
+- **On-screen cards** for achievements and for the song that starts playing.
+- **Profiles**, each with its own save, and an offline economy (experimental).
+- **Photo mode** (**F12**) with a gallery in the launcher, **automatic updates**, Discord Rich Presence, and a launcher in Portuguese, English and Spanish.
+
+## In Game
+
+<p>
+  <img src="docs/images/race-rush.jpg" width="49%" alt="Rush triggered on a dirt track">
+  <img src="docs/images/race-water.jpg" width="49%" alt="Buggy driving through the water on a beach">
+</p>
+<p>
+  <img src="docs/images/race-loop.jpg" width="49%" alt="Car coming out of a metal tunnel">
+  <img src="docs/images/race-beach.jpg" width="49%" alt="Bike on a beach with other riders ahead">
+</p>
+
+![The game's main menu](docs/images/menu.jpg)
+
+The screenshots show the game in Brazilian Portuguese; it runs in any of its languages.
+
+### Graphics Options
+
+**Settings > Graphics**, in the game itself and in the pause menu:
+
+- **Graphics quality:** Very Low to Ultra, or the console settings (Xbox One, Xbox One X, PS4 and PS4 Pro).
+- **Upscaler:** TAA (the original), AMD FSR 3.1 / FSR 4 or NVIDIA DLSS (RTX cards).
+- **Display:** borderless, windowed or fullscreen; 16:9, 16:10, 21:9 and 32:9; V-Sync and frame rate limit.
+- **Detailed settings:** internal resolution, shadows, world, vehicles, tessellation, fog, light effects and debris.
+
+![In-game graphics options](docs/images/ingame-graphics.jpg)
+
+The game also gains **hood** and **cockpit** cameras, **Voices and text**, **Playlist** and **Switch user** pages in its settings, and an **Exit** option in the main menu.
+
+### Music and On-Screen Cards
+
+- A card shows the song that starts playing, whether it comes from the licensed soundtrack, your playlist or Spotify. Unlocked achievements appear the same way.
+- **Custom playlist:** build it in the **Playlist** tab. Songs play at the level of the game's soundtrack and stop during loading screens and pauses.
+- **Spotify (experimental):** turn on **Use Spotify** and keep the app open on this PC. The game plays, pauses and skips tracks, with no sign-in in the launcher.
+- **L3** (left stick click) or **F8** skips to the next song.
+
+!["Now playing" card showing a soundtrack song](docs/images/now-playing.jpg)
+
+### Playing with Friends
+
+In the launcher's **Online** tab, choose **Create a room** or **Join a room**. Rooms on your network show up by themselves. With everyone in the room, the host opens **Custom game** and starts the race.
+
+Over the internet, the host's router must forward **UDP port 1337**; another option is a virtual network such as Radmin VPN or ZeroTier.
+
+## The Launcher
+
+<p>
+  <img src="docs/images/launcher-settings-en.png" width="49%" alt="Settings tab with the graphics options">
+  <img src="docs/images/launcher-playlist-en.png" width="49%" alt="Playlist tab">
+</p>
+<p>
+  <img src="docs/images/launcher-controls-en.png" width="49%" alt="Controls tab">
+  <img src="docs/images/launcher-profiles-en.png" width="49%" alt="Profiles tab">
+</p>
+
+It also shows whether the base game and the final update were found, and **View log > Generate report** packs the logs, settings and captures into a `.zip` for bug reports.
 
 ## Download
 
@@ -73,7 +129,7 @@ See the [CHANGELOG](CHANGELOG.md) for details about each release.
 2. Launch `RushLauncher.exe` and select the folder containing your game copy (the extracted package with `Mount\` and `EmbeddedXvd\`).
 3. If your copy isn't already on the final version, the launcher will ask you to select the 1.80.100.100 update folder and apply the patch. New packages are **moved** from the update folder into your game copy. If both folders are on the same drive, this is instantaneous and requires no additional storage.
 4. The launcher prepares the game in its own directory: it copies the executable and smaller files, links `dat\` and `EmbeddedXvd\` to your original copy, and creates `onrush-pc.exe`. Your original game copy remains untouched.
-5. Click **PLAY**. The first time, a **Preparing shaders** screen will appear. The launcher reads the shaders from the game packages, translates and compiles them, and only then starts the game. This takes a few minutes (approximately 3 minutes on an 8-core, 16-thread CPU, plus package reading time) and normally only happens once. It will run again only if the game packages change or a new translator version is required.
+5. Click **PLAY**. The first time, a **Preparing shaders** screen will appear. The launcher reads the shaders from the game packages, translates and compiles them, and only then starts the game. This takes a few minutes and normally only happens once. It will run again only if the game packages change or a new translator version is required.
 6. The **Skip** button launches the game immediately. Any unfinished preparation will be completed the next time you click **PLAY**.
 
 You can also prepare the game without opening the interface using the command line:
@@ -92,9 +148,10 @@ To update manually, simply extract the new ZIP archive over the existing launche
 
 ## Controls
 
-Xbox controllers (XInput) work out of the box.
-
-The keyboard also works as an Xbox controller, alongside a physical controller. Keyboard input is only registered while the game window is focused.
+- **Xbox (XInput):** works out of the box.
+- **DualSense (PS5) over USB:** the game reads the controller without Steam Input or DS4Windows and shows the ✕ ○ □ △ buttons. In the **Controls** tab you can lock the icons (Xbox or PlayStation) and choose how the controller is read.
+- **Mouse:** in menus, hovering selects, left click confirms, right click goes back and the wheel scrolls. During races it turns the camera.
+- **Keyboard:** works as an Xbox controller, alongside a physical one, and is only read while the game window is focused.
 
 ### Default Keyboard Mapping
 
@@ -109,7 +166,7 @@ The keyboard also works as an Xbox controller, alongside a physical controller. 
 | Back | B | Esc | Backspace |
 | — | X | X | — |
 | — | Y | Y | — |
-| — | LB / RB | Q / E | — |
+| Change camera (RB) | LB / RB | Q / E | — |
 | — | View | Tab | — |
 | Pause | Menu | F1 | — |
 | — | L3 / R3 (stick clicks) | No key assigned | — |
@@ -137,7 +194,8 @@ F11 and F12 cannot be assigned because they are reserved for in-game shortcuts.
 
 | Shortcut | Action |
 |---|---|
-| **F12** | Takes a screenshot without the HUD (saved in the `photos\` folder) |
+| **F8** or **L3** | Next song (playlist or Spotify) |
+| **F12** | Takes a screenshot without the HUD (saved in the `fotos\` folder) |
 | **F11** | Saves the next 12 frames as BMP images (useful for reporting visual glitches) |
 | **Alt+Enter** | Switches between windowed mode and borderless fullscreen |
 | **Alt+F4** | Closes the game |
@@ -149,8 +207,8 @@ F11 and F12 cannot be assigned because they are reserved for in-game shortcuts.
 
 | Option | Available Choices | Default |
 |---|---|---|
-| Resolution | 1280 × 720, 1920 × 1080, 2560 × 1440, 3840 × 2160 | 1920 × 1080 |
 | Display Mode | Borderless, Windowed, Fullscreen | Borderless |
+| Aspect Ratio and Resolution | 16:9, 16:10, 21:9 or 32:9, each with its resolutions | 1920 × 1080 |
 | Vertical Sync (VSync) | Enabled or disabled | Enabled |
 | Text Language | Automatic (system language) or any supported in-game language | Automatic |
 | Voice Language | Same as text or any supported in-game language | Same as text |
@@ -160,19 +218,27 @@ F11 and F12 cannot be assigned because they are reserved for in-game shortcuts.
 | Game Folder / Save Folder | Any folder | Launcher folder |
 | Launcher Language | Português, English, Español | Português |
 | Launcher Theme | Dark or Light (applies immediately) | Dark |
-| Minimize Launcher While Playing | Minimizes the launcher when the game starts and restores it when the game closes | Disabled |
+| Minimize Launcher While Playing | Minimizes the launcher when the game starts and restores it when the game closes | Enabled |
+
+The **Graphics** options (the same as in the game) are on this tab too: a change in one place shows up in the other.
 
 | Advanced Option | Description |
 |---|---|
 | Direct3D 12 Debug Layer | Helps diagnose graphics issues (may reduce performance) |
-| Debug Mode | Full logging and BMP frame captures for reporting issues | |
+| Debug Mode | Full logging and BMP frame captures for reporting issues |
+| Graphics Diagnostics | Logs which drawing step a visual defect appears in |
 
-The **Profiles** tab lets you create, rename, and delete profiles (the profile name is used as the player name).
+</details>
 
-Each profile has two toggles that are applied only while the game is running and do not modify the save file:
+<details>
+<summary>Profiles (<b>Profiles</b> tab)</summary>
 
-- **Unlock Cosmetics**
-- **Unlock Everything (Cosmetics and Events)**
+The tab creates, renames and deletes profiles (the profile name is the player name). Each profile has its own save and playtime, plus:
+
+- **Unlock Cosmetics** and **Unlock Everything (Cosmetics and Events)**, applied only while the game is running (the save is not modified).
+- **Offline economy (experimental):** replaces both unlocks; the items you earn stay in the profile. It does not change saves from earlier versions.
+
+The console-exclusive liveries (Xbox and PlayStation) are always unlocked.
 
 </details>
 
@@ -182,6 +248,7 @@ Each profile has two toggles that are applied only while the game is running and
 - Keep your game copy on the same drive as the launcher. This makes junction creation and patching much faster.
 - After updating your graphics drivers, the first launch rebuilds the pipeline cache (this takes a few seconds).
 - Borderless fullscreen is the most stable display mode. Use **Alt+Enter** to switch modes without closing the game.
+- With Spotify, keep the volume inside Spotify at 100% with "Normalize volume" on.
 
 ## FAQ & Troubleshooting
 
@@ -195,7 +262,7 @@ Yes, after applying the 1.80.100.100 patch. The launcher handles this automatica
 
 **Will shader preparation run every time I launch the game?**
 
-No. It runs the first time, whenever the game packages change, or when a new launcher version includes a corrected translator. Otherwise, clicking **PLAY** launches the game in about one second.
+No. It runs the first time, whenever the game packages change, or when a new launcher version includes a corrected translator.
 
 **AMD graphics card: flashing, corrupted image or crash.**
 
@@ -211,18 +278,20 @@ Some graphical effects are not yet translated correctly (see the [Roadmap](#road
 | Game and graphics bridge log | `onrush_d3d12_x.log` (previous session: `*.prev.log`) |
 | Settings | `onrush.ini` |
 | Saves | `save\<player>\` (or your selected save folder) |
-| Photos | `photos\` |
+| Photos | `fotos\` |
 | Translated shaders | `shaders\translated\` |
 
 ### Reporting a Bug
 
 1. Enable **Debug Mode** in the advanced settings and reproduce the issue.
 2. If the problem is graphical, press **F11** when it occurs.
-3. Open an [issue](https://github.com/defaultdotcfg/rushlauncher/issues) and include a description of what happened, the `onrush_launcher.log` and `onrush_d3d12_x.log` files, any `frame_*_backbuffer.bmp` captures, and your GPU model.
+3. Click **View log > Generate report** and open an [issue](https://github.com/defaultdotcfg/rushlauncher/issues) with the generated `.zip`, a description of what happened and your GPU model.
 
 ## Roadmap
 
-- Fix visual effects that are still missing or incorrectly rendered (particles, Rush aura, water effects).
+- Fix visual effects that are still missing or incorrectly rendered, such as shadows on AMD cards ([issue #16](https://github.com/defaultdotcfg/rushlauncher/issues/16)).
+- Fix the hang on first launch on some PCs ([issue #17](https://github.com/defaultdotcfg/rushlauncher/issues/17)).
+- Bring back trigger vibration (DualSense and Xbox).
 - Improve performance and shader preparation times.
 
 No release dates are planned. New versions will be released when they're ready.
@@ -234,14 +303,15 @@ No release dates are planned. New versions will be released when they're ready.
 | Directory | Contents |
 |---|---|
 | `src/launcher` | `RushLauncher.exe`: prepares the game, applies patches, extracts and translates shaders, manages profiles, photos, settings, Discord integration, and automatic updates |
-| `src/d3d12_x` | D3D12.X (Xbox) → PC D3D12 graphics bridge: PSOs, descriptors, shader translation, ESRAM, photo mode, and music |
+| `src/d3d12_x` | D3D12.X (Xbox) → PC D3D12 graphics bridge: PSOs, descriptors, shader translation, ESRAM, photo mode, music, on-screen cards and network play |
 | `src/kernelx`, `src/combase`, `src/EtwPlus`, `src/MMDevAPI` | Custom implementations of the console's system libraries |
 | `scripts/translator` | GCN → HLSL translator (`gcn2hlsl.py`), tessellation bypass, and DXC compilation; `translate_all.py` is the entry point |
-| `scripts/build_translator.ps1` | Packages the translator as `translator\launcher-translator.exe` using PyInstaller and the DXC included with the Windows SDK |
+| `scripts/build_translator.ps1` | Packages the translator as `translator\olauncher-translator.exe` using PyInstaller and the DXC included with the Windows SDK |
 | `scripts/build.ps1` | Builds everything into `bin\` |
 | `scripts/fetch_upscalers.ps1` | Downloads fixed, hash-verified versions of the AMD FidelityFX SDK (FSR 3.1/4) and NVIDIA DLSS SDK into `deps\upscalers\`; automatically called by `build.ps1` |
 | `src/rl_dlss` | `rl_dlss.dll`: DLSS is kept in a separate module because NVIDIA's SDK is not open source (see `THIRD_PARTY.md`) |
 | `scripts/stage.ps1` | Builds the playable directory by combining your game copy with the required binaries |
+| `tools/onrush_viewer` | [OnRush Viewer](tools/onrush_viewer/README.md): views the vehicles straight from the game files, swaps parts and paints |
 
 Shader preparation consists of three stages:
 
@@ -292,7 +362,7 @@ python scripts\translator\translate_all.py <game folder>
 | [DirectXShaderCompiler](https://github.com/microsoft/DirectXShaderCompiler) | Compiles translated shaders (included in the ZIP under `translator\`) | NCSA + MIT; `dxil.dll` is covered by the Microsoft license distributed with DXC |
 | [Python](https://www.python.org) and [PyInstaller](https://pyinstaller.org) | Run the packaged translator | PSF; GPL bootloader exception |
 
-Thanks to **Daemon**, **fabioap-cpu** and **Radec** for testing on AMD cards and for the logs that helped track down the problems.
+Thanks to **Daemon**, **fabioap-cpu** and **Radec** for testing on AMD cards and for the logs that helped track down the problems. Thanks also to the **Project Rusher** team (**Daemon**, **Nanza** and **MakaMi3rda**).
 
 License texts are located in `licenses\` and, in the ZIP archive, in `translator\licenses\`.
 
@@ -308,7 +378,7 @@ ONRUSH is a registered trademark of Codemasters and Electronic Arts. Xbox and Di
 
 This project is not affiliated with, sponsored by, or endorsed by any of these companies.
 
-No Xbox One game files or system software files are included. The source code contains only what is necessary for interoperability (function and structure layouts, mappings, and shader hashes).
+No Xbox One game files or system software files are included. The source code contains only what is necessary for interoperability (function and structure layouts, mappings, and shader hashes). The screenshots show the game, which belongs to its rights holders.
 
 ## Notes
 
