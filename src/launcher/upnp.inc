@@ -206,7 +206,8 @@ static int UpnpOpenPort(const UpnpRouter &r, int port)
 {
     std::string answer;
     int code = 0;
-    // twelve hours, so a forgotten mapping goes away by itself; some routers only do permanent ones (error 725)
+    // twelve hours, so a forgotten mapping goes away by itself; some routers only do permanent ones (error 725, or
+    // a plain 501 "action failed")
     for (const char *lease : {"43200", "0"})
     {
         const std::string args = UpnpArg("NewRemoteHost", "") + UpnpArg("NewExternalPort", std::to_string(port)) + UpnpArg("NewProtocol", "UDP") +
@@ -225,7 +226,7 @@ static int UpnpOpenPort(const UpnpRouter &r, int port)
             if (code == 718 && UpnpCall(r, "GetSpecificPortMappingEntry", which, entry) == 0 && UpnpTag(entry, "NewInternalClient") == r.localIp)
                 code = 0;   // it would not let go of the rule, and the rule is the one wanted
         }
-        if (code != 725) break;
+        if (code != 725 && code != 501) break;
     }
     return code;
 }

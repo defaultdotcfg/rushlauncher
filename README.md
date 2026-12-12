@@ -83,9 +83,9 @@ O jogo também ganhou as câmeras de **capô** e **cockpit**, as páginas **Voze
 
 ### Jogar com amigos
 
-Na aba **Online** do launcher, escolha **Criar sala** ou **Entrar em uma sala**. As salas da sua rede aparecem sozinhas. No jogo, o anfitrião abre o cartão **Online** da tela Jogar, espera os amigos e começa a corrida. Cada jogador escolhe o time com **R3** ou **F7**.
+Na aba **Online** do launcher, ligue **Jogar online**. No jogo, o cartão **Jogo rápido** da tela Jogar cria uma sala ou entra em uma da sua rede; o anfitrião espera os amigos e começa a corrida. Pela internet, o anfitrião escolhe **Copiar meu IP** no menu da sala e envia aos amigos, que o copiam e escolhem **Entrar pelo IP copiado** no menu do Jogo rápido (a porta UDP 1337 do anfitrião precisa estar aberta). Cada jogador escolhe o time com **R3** ou **F7**.
 
-Pela internet, o roteador do anfitrião precisa liberar a porta **UDP 1337**: marque **Abrir a porta no roteador** (UPnP) ou libere por lá. Outra opção é uma rede virtual, como Radmin VPN ou ZeroTier. A conexão é direta entre os PCs, então os jogadores podem ver o endereço IP uns dos outros.
+Pela internet, o roteador do anfitrião precisa liberar a porta **UDP 1337**: marque **Abrir a porta no roteador** (UPnP) ou libere por lá. Se a sala não funcionar pelo roteador/modem, use o **Radmin VPN** (ou outra rede virtual, como ZeroTier): todos entram na mesma rede e a sala aparece como se fosse local. A conexão é direta entre os PCs, então os jogadores podem ver o endereço IP uns dos outros.
 
 ## O launcher
 

@@ -11,8 +11,13 @@
 //
 // Calls in the first seconds after start are ignored (the game may replay what it already knows), and an
 // achievement is announced once: ach_seen.txt next to the game keeps the ids already shown.
+// Progress: the game reports a percentage whenever one changes. The highest seen of each is kept in the profile's
+// save folder (achievements.tsv: id, percent, kind, name, description) and the icons in <save>\_machine\ach, for
+// the in-game screen (ach_panel.inc) and the launcher's Achievements tab.
+//
 // Dev: ONRUSH_ACH_TEST="7,11" shows those achievements ~15 s after start (no game call needed).
 #include <set>
+#include <map>
 
 namespace ach {
 
@@ -147,6 +152,8 @@ static volatile LONG g_ready = 0;               // 1 = defs loaded, 2 = failed
 static std::set<int> g_seen;
 static std::wstring g_seenPath;
 static ULONGLONG g_t0 = 0;
+static std::map<int, int> g_pct;                // guarded by g_dlock
+static std::wstring g_progressPath, g_iconDir;
 
 static std::string JStr(const std::string &o, const char *key) {
   std::string k = std::string("\"") + key + "\"";
@@ -281,6 +288,113 @@ static DWORD TypeColor(const std::string &t) {
   return 0xFFD9893C;   // bronze
 }
 
+// ---- progress -----------------------------------------------------------------------------------------
+struct Item { int xb, percent; std::string type; std::wstring name, desc; };
+
+static std::vector<Item> Items() {
+  std::vector<Item> out;
+  AcquireSRWLockShared(&g_dlock);
+  for (const Def &d : g_defs) {
+    const auto p = g_pct.find(d.xb);
+    out.push_back({d.xb, p == g_pct.end() ? 0 : p->second, d.type, d.name, d.desc});
+  }
+  ReleaseSRWLockShared(&g_dlock);
+  return out;
+}
+
+static std::vector<uint8_t> Icon(int xb) {
+  std::vector<uint8_t> png;
+  AcquireSRWLockExclusive(&g_dlock);   // the pack handles are shared
+  for (const Def &d : g_defs)
+    if (d.xb == xb && !d.image.empty()) {
+      std::vector<uint32_t> nodes;
+      DatFind(g_dat, ("code:achievements/" + d.image).c_str(), false, nodes);
+      if (!nodes.empty()) DatRead(g_dat, nodes.back(), png);
+    }
+  ReleaseSRWLockExclusive(&g_dlock);
+  return png;
+}
+
+static std::string Narrow(const std::wstring &w) {
+  int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+  std::string s(n > 0 ? n : 0, '\0');
+  if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &s[0], n, nullptr, nullptr);
+  for (char &ch : s) if (ch == '\t' || ch == '\r' || ch == '\n') ch = ' ';
+  return s;
+}
+
+static void SaveProgress() {
+  if (g_ready != 1) return;
+  const std::vector<Item> items = Items();
+  static SRWLOCK file = SRWLOCK_INIT;
+  AcquireSRWLockExclusive(&file);
+  const std::wstring tmp = g_progressPath + L".tmp";
+  FILE *f = nullptr;
+  if (_wfopen_s(&f, tmp.c_str(), L"wb") == 0 && f) {
+    for (const Item &it : items)
+      fprintf(f, "%d\t%d\t%s\t%s\t%s\n", it.xb, it.percent, it.type.c_str(), Narrow(it.name).c_str(), Narrow(it.desc).c_str());
+    fclose(f);
+    MoveFileExW(tmp.c_str(), g_progressPath.c_str(), MOVEFILE_REPLACE_EXISTING);
+  }
+  ReleaseSRWLockExclusive(&file);
+}
+
+static int ProfileCount(const std::wstring &root) {
+  WIN32_FIND_DATAW fd;
+  HANDLE h = FindFirstFileW((root + L"\\*").c_str(), &fd);
+  int n = 0;
+  if (h == INVALID_HANDLE_VALUE) return 0;
+  do {
+    if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.cFileName[0] != L'.' && wcscmp(fd.cFileName, L"_machine") != 0) ++n;
+  } while (FindNextFileW(h, &fd));
+  FindClose(h);
+  return n;
+}
+
+// The kept percentages, the profile's first file and the icons on disk (once the definitions are in).
+static void LoadProgress() {
+  const std::wstring profile = CsRoot(false), machine = CsRoot(true);
+  g_progressPath = profile + L"\\achievements.tsv";
+  g_iconDir = machine + L"\\ach";
+  CreateDirectoryW(g_iconDir.c_str(), nullptr);
+  FILE *f = nullptr;
+  const bool had = _wfopen_s(&f, g_progressPath.c_str(), L"rb") == 0 && f;
+  AcquireSRWLockExclusive(&g_dlock);
+  if (had) {
+    char line[1024];
+    int id, pct;
+    while (fgets(line, sizeof(line), f))
+      if (sscanf_s(line, "%d\t%d", &id, &pct) == 2 && pct > g_pct[id]) g_pct[id] = pct;
+  } else if (ProfileCount(profile.substr(0, profile.find_last_of(L'\\'))) <= 1) {
+    for (int id : g_seen) g_pct[id] = 100;   // unlocked before this file existed (one profile: they are its own)
+  }
+  ReleaseSRWLockExclusive(&g_dlock);
+  if (f) fclose(f);
+}
+
+static void ExportIcons() {
+  for (const Item &it : Items()) {
+    const std::wstring path = g_iconDir + L"\\" + std::to_wstring(it.xb) + L".png";
+    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) continue;
+    const std::vector<uint8_t> png = Icon(it.xb);
+    FILE *f = nullptr;
+    if (!png.empty() && _wfopen_s(&f, path.c_str(), L"wb") == 0 && f) { fwrite(png.data(), 1, png.size(), f); fclose(f); }
+  }
+}
+
+static DWORD WINAPI SaveThread(void *) { SaveProgress(); return 0; }
+
+static void Record(int xb, int percent) {
+  bool more = false;
+  AcquireSRWLockExclusive(&g_dlock);
+  int &have = g_pct[xb];
+  if (percent > have) { have = percent > 100 ? 100 : percent; more = true; }
+  ReleaseSRWLockExclusive(&g_dlock);
+  if (!more || g_ready != 1) return;
+  HANDLE h = CreateThread(nullptr, 0, SaveThread, nullptr, 0, nullptr);
+  if (h) CloseHandle(h);
+}
+
 // Builds and queues the card of achievement `xb` (worker thread: it may have to wait for the definitions).
 static void Announce(int xb, bool force) {
   for (int i = 0; i < 100 && g_ready == 0; ++i) Sleep(100);
@@ -340,6 +454,7 @@ static uint64_t HookUpdate(void *self, int id, int percent, int extra) {
   static LONG s_n = 0;
   if (InterlockedIncrement(&s_n) <= 200) log_line("[ach] Update(id=%d, percent=%d, extra=%d)\r\n", id, percent, extra);
   uint64_t r = g_trueUpdate(self, id, percent, extra);
+  Record(id, percent);
   if (percent >= 100 && GetTickCount64() - g_t0 > 45000) Spawn(id, false);
   return r;
 }
@@ -347,7 +462,10 @@ static uint64_t HookUpdate(void *self, int id, int percent, int extra) {
 static DWORD WINAPI PrepThread(void *) {
   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
   Sleep(2000);
-  InterlockedExchange(&g_ready, LoadDefs() ? 1 : 2);
+  const bool ok = LoadDefs();
+  if (ok) LoadProgress();
+  InterlockedExchange(&g_ready, ok ? 1 : 2);
+  if (ok) { SaveProgress(); ExportIcons(); }
   char t[128] = {};
   if (GetEnvironmentVariableA("ONRUSH_ACH_TEST", t, sizeof(t))) {
     Sleep(13000);

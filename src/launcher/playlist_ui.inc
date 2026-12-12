@@ -25,6 +25,7 @@
 #define ID_PL_ENABLE      1046
 #define ID_PL_SHUFFLE     1047
 #define ID_PL_CARDS       1048
+#define ID_PL_NOTICES     1190
 #define ID_PL_ADDFILES    1049
 #define ID_PL_ADDFOLDER   1050
 #define ID_PL_SEARCH      1051
@@ -34,19 +35,20 @@
 #define ID_PL_SPOTIFY     1054
 
 enum PlStr {
-    P_TAB_PLAYLIST, P_PLAYLIST, P_NEW, P_RENAME, P_DELETE, P_ENABLE, P_SHUFFLE, P_CARDS, P_ADDFILES, P_ADDFOLDER,
+    P_TAB_PLAYLIST, P_PLAYLIST, P_NEW, P_RENAME, P_DELETE, P_ENABLE, P_SHUFFLE, P_CARDS, P_NOTICES, P_ADDFILES, P_ADDFOLDER,
     P_SEARCH, P_EMPTY, P_EMPTY2, P_HINT, P_NONE, P_DEFAULTNAME, P_CONFIRM_DEL, P_NAME_EXISTS, P_SONGS,
     P_REMOVE, P_PICK_FOLDER, P_NO_MATCH, P_NEED_PLAYLIST, P_GAME_NOTE, P_TAB_HOME, P_TAB_SETUP, P_SPOTIFY, P_SPOTIFY_NOTE, P_COUNT
 };
 static const wchar_t *kPlStr[P_COUNT][3] = {
-    { L"PLAYLIST", L"PLAYLIST", L"PLAYLIST" },
+    { L"Playlist", L"Playlist", L"Playlist" },
     { L"Playlist", L"Playlist", L"Playlist" },
     { L"Nova", L"New", L"Nueva" },
     { L"Renomear", L"Rename", L"Renombrar" },
     { L"Excluir", L"Delete", L"Eliminar" },
     { L"Tocar minha playlist no jogo", L"Play my playlist in game", L"Reproducir mi playlist en el juego" },
     { L"Ordem aleatória", L"Shuffle", L"Orden aleatorio" },
-    { L"Cartões na tela (conquistas e músicas)", L"On-screen cards (achievements and songs)", L"Tarjetas en pantalla (logros y canciones)" },
+    { L"Balão de música no jogo", L"Song balloon in game", L"Globo de música en el juego" },
+    { L"Avisos no jogo (conquistas e sala)", L"In-game notices (achievements, room)", L"Avisos en el juego (logros y sala)" },
     { L"Adicionar músicas", L"Add songs", L"Añadir canciones" },
     { L"Adicionar pasta", L"Add folder", L"Añadir carpeta" },
     { L"Pesquisar por música, artista ou arquivo", L"Search by song, artist or file", L"Buscar por canción, artista o archivo" },
@@ -90,9 +92,10 @@ static void ProfUpdateVisibility(HWND hwnd);
 static void PhUpdateVisibility(HWND hwnd);
 static void KbUpdateVisibility(HWND hwnd);
 static void OnUpdateVisibility(HWND hwnd);   // online_ui.inc
+static void AcUpdateVisibility(HWND hwnd);   // achievements_ui.inc
 static HWND g_hTabHome = nullptr, g_hTabSettings = nullptr, g_hTabPlaylist = nullptr, g_hTabSetup = nullptr;
 static HWND g_hPlCombo = nullptr, g_hPlNew = nullptr, g_hPlRename = nullptr, g_hPlDelete = nullptr;
-static HWND g_hPlEnable = nullptr, g_hPlShuffle = nullptr, g_hPlCards = nullptr, g_hPlAddFiles = nullptr, g_hPlAddFolder = nullptr;
+static HWND g_hPlEnable = nullptr, g_hPlShuffle = nullptr, g_hPlCards = nullptr, g_hPlNotices = nullptr, g_hPlAddFiles = nullptr, g_hPlAddFolder = nullptr;
 static HWND g_hPlSearch = nullptr, g_hPlList = nullptr, g_hPlNameEdit = nullptr;
 static HWND g_hPlRemove = nullptr, g_hPlSpotify = nullptr;
 
@@ -493,8 +496,9 @@ static void PlCreateControls(HWND hwnd)
     g_hPlSpotify = CreateWindowW(L"BUTTON", L"", od, X, 188, W, 24, hwnd, (HMENU)ID_PL_SPOTIFY, nullptr, nullptr);
     g_hPlShuffle = CreateWindowW(L"BUTTON", L"", od, X, 214, W, 24, hwnd, (HMENU)ID_PL_SHUFFLE, nullptr, nullptr);
     g_hPlCards = CreateWindowW(L"BUTTON", L"", od, X, 240, W, 24, hwnd, (HMENU)ID_PL_CARDS, nullptr, nullptr);
-    g_hPlAddFiles = CreateWindowW(L"BUTTON", L"", od, X, 272, HALF, 30, hwnd, (HMENU)ID_PL_ADDFILES, nullptr, nullptr);
-    g_hPlAddFolder = CreateWindowW(L"BUTTON", L"", od, X + HALF + 12, 272, HALF, 30, hwnd, (HMENU)ID_PL_ADDFOLDER, nullptr, nullptr);
+    g_hPlNotices = CreateWindowW(L"BUTTON", L"", od, X, 266, W, 24, hwnd, (HMENU)ID_PL_NOTICES, nullptr, nullptr);
+    g_hPlAddFiles = CreateWindowW(L"BUTTON", L"", od, X, 298, HALF, 30, hwnd, (HMENU)ID_PL_ADDFILES, nullptr, nullptr);
+    g_hPlAddFolder = CreateWindowW(L"BUTTON", L"", od, X + HALF + 12, 298, HALF, 30, hwnd, (HMENU)ID_PL_ADDFOLDER, nullptr, nullptr);
 
     // song list over the art
     g_hPlSearch = CreateWindowW(L"EDIT", L"", WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL, 244, 75, UI_HERO_W - 268 - 100, 20, hwnd, (HMENU)ID_PL_SEARCH, nullptr, nullptr);
@@ -528,6 +532,7 @@ static void PlApplyLanguage()
     SetWindowTextW(g_hPlShuffle, PT(P_SHUFFLE));
     SetWindowTextW(g_hPlSpotify, PT(P_SPOTIFY));
     SetWindowTextW(g_hPlCards, PT(P_CARDS));
+    SetWindowTextW(g_hPlNotices, PT(P_NOTICES));
     SetWindowTextW(g_hPlAddFiles, PT(P_ADDFILES));
     SetWindowTextW(g_hPlAddFolder, PT(P_ADDFOLDER));
     SetWindowTextW(g_hPlRemove, PT(P_REMOVE));
@@ -541,7 +546,7 @@ static void PlUpdateVisibility(HWND hwnd)
     bool pl = g_tab == 1, settingsPage = g_tab == 2;
     int s = settingsPage ? SW_SHOW : SW_HIDE, p = pl ? SW_SHOW : SW_HIDE;
     HWND settings[] = { g_hResCombo, g_hModeCombo, g_hAspectCombo, g_hTextLangCombo, g_hVoiceLangCombo, g_hPhotoFmtCombo, g_hVsyncChk, g_hDiscordChk,
-                        g_hSkipIntroChk, g_hSaveEdit, g_hAdvBtn, GetDlgItem(hwnd, ID_SAVE_BROWSE), g_hMinimizeChk, g_hThemeCombo };
+                        g_hSkipIntroChk, g_hSaveEdit, g_hAdvBtn, GetDlgItem(hwnd, ID_SAVE_BROWSE), g_hMinimizeChk, g_hThemeCombo, g_hCardPosCombo, g_hCardLookCombo };
     for (HWND h : settings) if (h) ShowWindow(h, s);
     ShowWindow(g_hGamePathEdit, g_tab == 0 ? SW_SHOW : SW_HIDE);
     ShowWindow(GetDlgItem(hwnd, ID_GAME_PATH_BROWSE), g_tab == 0 ? SW_SHOW : SW_HIDE);
@@ -555,7 +560,7 @@ static void PlUpdateVisibility(HWND hwnd)
     ShowWindow(g_hBtnUpdate, SW_SHOW);
     HWND adv[] = { g_hD3DDebugChk, g_hVerboseChk, g_hGfxDiagChk };
     for (HWND h : adv) if (h) ShowWindow(h, settingsPage && g_showAdvanced ? SW_SHOW : SW_HIDE);
-    HWND plc[] = { g_hPlNew, g_hPlRename, g_hPlDelete, g_hPlEnable, g_hPlShuffle, g_hPlCards, g_hPlAddFiles, g_hPlAddFolder,
+    HWND plc[] = { g_hPlNew, g_hPlRename, g_hPlDelete, g_hPlEnable, g_hPlShuffle, g_hPlCards, g_hPlNotices, g_hPlAddFiles, g_hPlAddFolder,
                    g_hPlSearch, g_hPlRemove, g_hPlSpotify };
     for (HWND h : plc) ShowWindow(h, p);
     ShowWindow(g_hPlCombo, pl && !g_plEditing ? SW_SHOW : SW_HIDE);
@@ -571,6 +576,7 @@ static void PlUpdateVisibility(HWND hwnd)
     PhUpdateVisibility(hwnd);
     KbUpdateVisibility(hwnd);
     OnUpdateVisibility(hwnd);
+    AcUpdateVisibility(hwnd);
     InvalidateRect(hwnd, nullptr, FALSE);
 }
 
@@ -641,7 +647,7 @@ static void PlDrawPanel(HDC hdc)
     TextOutW(hdc, X, 58, PT(P_PLAYLIST), (int)wcslen(PT(P_PLAYLIST)));
     if (g_plEditing) { RECT r = { X, 78, X + W, 110 }; FillRound(hdc, r, 8, COLOR_BG_INPUT, COLOR_ACCENT_ORANGE); }
     SetTextColor(hdc, COLOR_TEXT_MUTED);
-    RECT note = { X, 312, X + W, 440 };
+    RECT note = { X, 338, X + W, 466 };
     DrawTextW(hdc, PT(g_config.musicSpotify ? P_SPOTIFY_NOTE : P_GAME_NOTE), -1, &note, DT_LEFT | DT_WORDBREAK);
 }
 
@@ -774,6 +780,8 @@ static bool PlHandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, L
             g_config.musicShuffle = !g_config.musicShuffle; InvalidateRect((HWND)lParam, nullptr, TRUE); SaveIni(); *res = 0; return true;
         case ID_PL_CARDS:
             g_config.overlayCards = !g_config.overlayCards; InvalidateRect((HWND)lParam, nullptr, TRUE); SaveIni(); *res = 0; return true;
+        case ID_PL_NOTICES:
+            g_config.overlayNotices = !g_config.overlayNotices; InvalidateRect((HWND)lParam, nullptr, TRUE); SaveIni(); *res = 0; return true;
         case ID_PL_ADDFILES: PlPickFiles(hwnd, false); *res = 0; return true;
         case ID_PL_ADDFOLDER: PlPickFiles(hwnd, true); *res = 0; return true;
         case ID_PL_REMOVE: PlRemoveRow((int)SendMessageW(g_hPlList, LB_GETCURSEL, 0, 0)); *res = 0; return true;

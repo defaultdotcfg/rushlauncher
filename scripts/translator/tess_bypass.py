@@ -60,13 +60,20 @@ def hs_pc1(ds_path):
     return None
 
 def translate(src, env):
-    out = os.path.join(os.environ.get('TEMP', '.'), 'tess_tmp_%d.hlsl' % os.getpid())
-    e = dict(os.environ); e.update(env)
-    # packaged translator (PyInstaller): the exe itself runs gcn2hlsl with --gcn2hlsl
-    cmd = [sys.executable, '--gcn2hlsl', src, out] if getattr(sys, 'frozen', False) else [sys.executable, '-I', os.path.join(HERE, 'gcn2hlsl.py'), src, out]
-    r = subprocess.run(cmd, env=e, capture_output=True, text=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-    if not os.path.exists(out): raise RuntimeError('translate failed: ' + (r.stderr or r.stdout)[-400:])
-    t = open(out, encoding='utf-8').read(); os.remove(out)
+    """gcn2hlsl in this process, with the switches of `env` (starting one program per half of a pair cost more
+    than the translation itself). The per-shader switches the other jobs of this worker set are cleared first."""
+    import gcn2hlsl as G2H
+    old = {k: os.environ.get(k) for k in list(env) + ['STUB_IMAGE']}
+    os.environ.pop('STUB_IMAGE', None); os.environ.update(env)
+    G2H.SIF_FORCE = G2H.SIF_ANY64 = G2H.LOD0 = False
+    try:
+        t, _ = G2H.translate(src)
+    except Exception as e:
+        raise RuntimeError('translate failed: %s: %s' % (type(e).__name__, str(e)[:300]))
+    finally:
+        for k, v in old.items():
+            if v is None: os.environ.pop(k, None)
+            else: os.environ[k] = v
     if '// TODO' in t: raise RuntimeError('TODO left: ' + ' | '.join(l.strip() for l in t.splitlines() if '// TODO' in l)[:400])
     return t
 

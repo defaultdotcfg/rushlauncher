@@ -12,6 +12,7 @@
 // Every message both ways goes to gslocal.log next to the game.
 #include <algorithm>
 #include <deque>
+#include <map>
 #include <vector>
 #include <mutex>
 
@@ -164,6 +165,9 @@ struct State {
   long long dailyDay = -1, dailyDone = 0, dailyProgress[4] = {};
   // owned items (bit = item id), as the backend kept them: sent at sign-in as owneditems
   uint32_t owned[64] = {};
+  // the other challenges (see "challenges" below): race counters by objective, and the tiers already paid per tag
+  std::map<std::string, long long> ct;
+  std::map<int, int> ctDone;
 };
 static State g_state;
 static bool g_signedIn = false;  // the sign-in reply went out (it carries the balance and crate count)
@@ -189,6 +193,12 @@ static void LoadState() {
         memcpy(w, line + 6 + i * 8, 8);
         g_state.owned[i] = (uint32_t)strtoul(w, nullptr, 16);
       }
+    } else if (!strncmp(line, "ct=", 3)) {
+      char *sp = strrchr(line, ' ');
+      if (sp) g_state.ct[std::string(line + 3, sp)] = _strtoi64(sp + 1, nullptr, 10);
+    } else if (!strncmp(line, "ctdone=", 7)) {
+      char *sp = strrchr(line, ' ');
+      if (sp) g_state.ctDone[atoi(line + 7)] = atoi(sp + 1);
     } else if (sscanf_s(line, "scrap=%lld", &v) == 1) g_state.scrap = v;
     else if (sscanf_s(line, "crates=%lld", &v) == 1) g_state.crates = v;
     else if (sscanf_s(line, "opened=%lld", &v) == 1) g_state.opened = v;
@@ -217,6 +227,8 @@ static void SaveState() {
   if (g_state.dailyDay >= 0)
     fprintf(f, "dailyDay=%lld\ndailyDone=%lld\ndailyProgress=%lld %lld %lld %lld\n", g_state.dailyDay, g_state.dailyDone,
             g_state.dailyProgress[0], g_state.dailyProgress[1], g_state.dailyProgress[2], g_state.dailyProgress[3]);
+  for (const auto &c : g_state.ct) fprintf(f, "ct=%s %lld\n", c.first.c_str(), c.second);
+  for (const auto &c : g_state.ctDone) fprintf(f, "ctdone=%d %d\n", c.first, c.second);
   fprintf(f, "owned=");
   for (uint32_t w : g_state.owned) fprintf(f, "%08x", w);
   fprintf(f, "\n");
@@ -553,14 +565,14 @@ static std::string DailyJson(const DailyDef &d, long long secondsLeft) {
             secondsLeft);
   return o + b;
 }
-// sign-in reply: ,"crashtags":{"daily_reward":{...}}
+// sign-in reply, inside "crashtags": "daily_reward":{...}
 static std::string DailySignIn() {
   DailyDef d;
   long long left;
   if (!TodaysDaily(&d, &left)) return std::string();
   Log("economy: daily challenge %d (index %d): %s %s x%d, %s, reward %d", d.id, d.index, MajorName(d.obj[0].major),
       d.obj[0].minor, d.obj[0].target, g_state.dailyDone ? "done" : "open", d.reward);
-  return ",\"crashtags\":{\"daily_reward\":" + DailyJson(d, left) + "}";
+  return "\"daily_reward\":" + DailyJson(d, left);
 }
 static bool JBool(const std::string &j, const char *key) {  // "key": true / non-zero number
   std::string k = std::string("\"") + key + "\"";
@@ -602,7 +614,7 @@ static bool ModeMatches(const char *minor, const std::string &mode) {  // mode_a
   if (!strcmp(minor, "mode_any") || !strcmp(minor, "mode_any_sessionmember")) return true;  // no parties offline
   return !strncmp(minor, "mode_", 5) && !mode.empty() && !_stricmp(minor + 5, mode.c_str());
 }
-// END_EVENT: advance today's challenge; returns ,"crashtags":{...} for data and pays the reward once
+// END_EVENT: advance today's challenge; returns the daily part of "crashtags" and pays the reward once
 static std::string DailyAfterRace(const std::string &stats, const std::vector<std::pair<std::string, long long>> &badges) {
   DailyDef d;
   long long left;
@@ -643,13 +655,249 @@ static std::string DailyAfterRace(const std::string &stats, const std::vector<st
     }
     SaveState();
   }
-  std::string o = ",\"crashtags\":{\"daily_reward\":" + DailyJson(d, left);
+  std::string o = "\"daily_reward\":" + DailyJson(d, left);
   if (awarded) {
     char b[80];
     sprintf_s(b, ",\"daily_awarded\":{\"complete\":true,\"reward\":%d}", d.reward);
     o += b;
   }
-  return o + "}";
+  return o;
+}
+
+// ---------------------------------------------------------------------------- challenges
+// Every other category of crashtags (level, medals, wins, vehicles, characters, modes, social, career, uber): the
+// backend decided when they were done. The client shows a tag's tiers as unlocked from
+// crashtags.crashtag_progress [{id, current_tier, complete, objectives[progress]}] (exe+0x3DAD60: the tiers below
+// current_tier are unlocked) and announces the new ones from crashtags_unlocked [{id, reward_val, tier}]
+// (exe+0x3DB100). Here they are counted from what END_EVENT sends; level and "number of tags" count what is already
+// there, medals and wins only races run since. Ranked and seasonal ones need the old servers and are left alone.
+struct CtObj { int target, major, unlockTier; char minor[64]; };
+struct CtTier { int reward, nobj; CtObj obj[4]; };
+struct CtDef { int id, category, ntiers; CtTier tier[2]; };
+static const char *CategoryName(int c) {
+  if (c < 0 || c >= 12) return "";
+  const char *s = ((const char *const *)(g_exe + 0x1421030))[c];
+  return s ? s : "";
+}
+// Profile option "Desafios reduzidos (experimental)" (ONRUSH_SHORT_CHALLENGES=1): the targets of the game's own table
+// are cut to a tenth in memory, so the Challenges screen and the counting here agree, and the Ranked challenges count
+// ordinary races, one division at a time.
+static bool ShortChallenges() {
+  char v[4];
+  return GetEnvironmentVariableA("ONRUSH_SHORT_CHALLENGES", v, sizeof(v)) && v[0] == '1';
+}
+static void ShortenTargets() {
+  static bool done = false;
+  const int n = *(const int *)(g_exe + 0x16EDE44);
+  if (done || !ShortChallenges() || n <= 0) return;
+  done = true;
+  uint8_t *t = g_exe + 0x16EDE48;
+  for (int id = 0; id < n && id < 512; ++id) {
+    uint8_t *e = t + (size_t)id * 0x608;
+    const std::string cat = CategoryName(*(const int *)(e + 0x84));
+    if (cat.empty() || cat == "starter" || cat == "season" || cat == "daily") continue;
+    const int ntiers = (std::min)(*(const int *)(e + 0x5E8), 2);
+    std::map<std::string, std::pair<int, int>> prev;   // objective -> the lower tier's target, before and after
+    for (int k = 0; k < ntiers; ++k) {
+      uint8_t *tier = e + 0x88 + (size_t)k * 0x2B0;
+      const int nobj = (std::min)((std::max)(*(const int *)(tier + 0x2A8), 0), 4);
+      for (int i = 0; i < nobj; ++i) {
+        uint8_t *o = tier + (size_t)i * 0x114;
+        const int target = *(const int *)o;
+        // "complete N challenges" keeps N: those challenges are already ten times easier
+        if (target <= 1 || !strcmp(MajorName(*(const int *)(o + 8)), "crashtags")) continue;
+        std::string key = std::to_string(*(const int *)(o + 8)) + "|" + std::string((const char *)o + 0xC, strnlen((const char *)o + 0xC, 63));
+        int less = (target + 9) / 10;
+        const auto p = prev.find(key);
+        if (p != prev.end() && target > p->second.first && less <= p->second.second) less = p->second.second + 1;
+        prev[key] = { target, less };
+        *(int *)o = less;
+      }
+    }
+  }
+  Log("economy: challenge targets cut to a tenth (experimental)");
+}
+static std::vector<CtDef> Crashtags() {
+  ShortenTargets();
+  const bool ranked = ShortChallenges();
+  std::vector<CtDef> v;
+  const uint8_t *t = g_exe + 0x16EDE48;
+  const int n = *(const int *)(g_exe + 0x16EDE44);
+  for (int id = 0; id < n && id < 512; ++id) {
+    const uint8_t *e = t + (size_t)id * 0x608;
+    CtDef d = {};
+    d.id = id;
+    d.category = *(const int *)(e + 0x84);
+    d.ntiers = (std::min)(*(const int *)(e + 0x5E8), 2);
+    const std::string cat = CategoryName(d.category);
+    if (cat.empty() || cat == "starter" || (!ranked && cat == "ranked") || cat == "season" || cat == "daily" || d.ntiers < 1) continue;
+    bool supported = true;
+    for (int k = 0; k < d.ntiers; ++k) {
+      const uint8_t *tier = e + 0x88 + (size_t)k * 0x2B0;
+      CtTier &out = d.tier[k];
+      out.reward = *(const int *)(tier + 0x2AC);
+      out.nobj = (std::min)((std::max)(*(const int *)(tier + 0x2A8), 0), 4);
+      if (!out.nobj) supported = false;
+      for (int i = 0; i < out.nobj; ++i) {
+        const uint8_t *o = tier + (size_t)i * 0x114;
+        CtObj &ob = out.obj[i];
+        ob.target = *(const int *)o;
+        ob.major = *(const int *)(o + 8);
+        memcpy(ob.minor, o + 0xC, 64);
+        ob.minor[63] = 0;
+        ob.unlockTier = *(const int *)(o + 0x50);
+        if (!*MajorName(ob.major) || (!ranked && !strncmp(ob.minor, "ranked", 6)) || !strncmp(ob.minor, "season", 6)) supported = false;
+      }
+    }
+    if (supported) v.push_back(d);
+  }
+  return v;
+}
+static std::string CtKey(const CtObj &o) {
+  std::string k = std::string(MajorName(o.major)) + "|" + o.minor;
+  if (!strcmp(MajorName(o.major), "badges")) k += "|" + std::to_string((std::max)(o.unlockTier, 0));
+  return k;
+}
+static long long CtProgress(const std::vector<CtDef> &defs, const CtObj &o) {
+  const std::string major = MajorName(o.major);
+  if (major == "playerlevel") return g_state.level;
+  if (major == "crashtags") {   // "tier_0"/"tier_1": tags with that tier done; a category name: tags of it
+    long long n = 0;
+    for (const CtDef &d : defs) {
+      const int done = g_state.ctDone[d.id];
+      if (!strncmp(o.minor, "tier_", 5)) n += done > atoi(o.minor + 5);
+      else n += done > 0 && !strcmp(CategoryName(d.category), o.minor);
+    }
+    return n;
+  }
+  const auto it = g_state.ct.find(CtKey(o));
+  return it == g_state.ct.end() ? 0 : it->second;
+}
+static bool RaceMatches(const std::string &minor, const std::string &mode, const std::string &character,
+                        const std::string &archetype) {
+  if (minor == "mode_any" || minor == "mode_any_sessionmember" || !minor.compare(0, 14, "rankedmode_any")) return true;
+  if (!minor.compare(0, 5, "mode_")) return !_stricmp(minor.c_str() + 5, mode.c_str());
+  if (!minor.compare(0, 10, "character_")) return !_stricmp(minor.c_str() + 10, character.c_str());
+  if (!minor.compare(0, 10, "archetype_")) return !_stricmp(minor.c_str() + 10, archetype.c_str());
+  return false;
+}
+// A race statistic by the challenge's name for it; "takedowns_truck_Switch" is takedowns_truck of a Switch race, and
+// the same with a character's name.
+static long long RaceStat(const std::string &stats, const std::string &name, const std::string &mode,
+                          const std::string &character) {
+  long long v = 0;
+  if (JInt(stats, name.c_str(), &v) || Callout(stats, name.c_str(), &v)) return v;
+  const size_t u = name.rfind('_');
+  if (u == std::string::npos) return 0;
+  const std::string who = name.substr(u + 1), base = name.substr(0, u);
+  if (_stricmp(who.c_str(), mode.c_str()) && _stricmp(who.c_str(), character.c_str())) return 0;
+  return JInt(stats, base.c_str(), &v) || Callout(stats, base.c_str(), &v) ? v : 0;
+}
+// The Superstar progress the game sends with every race: totals, not this race's part.
+static long long CareerValue(const std::string &stats, const std::string &name) {
+  long long v = 0;
+  if (name == "challenges") return JInt(stats, "objectivesCompleted", &v) ? v : 0;
+  if (name == "win_finale" || name == "participate_finale") return JBool(stats, "hasWonFinale");
+  if (name == "participate_tournament_all") return JBool(stats, "hasPlayedAllTournaments");
+  if (name == "win_tournament_all") return JBool(stats, "hasWonAllTournaments");
+  const bool rep = !name.compare(0, 12, "allrep_tier_"), played = !name.compare(0, 17, "participate_tier_");
+  if (!rep && !played) return 0;
+  const int want = atoi(name.c_str() + (rep ? 12 : 17));
+  size_t p = stats.find("\"tierData\"");
+  if (p == std::string::npos) return 0;
+  const size_t end = stats.find(']', p);
+  for (int i = 0; (p = stats.find('{', p + 1)) != std::string::npos && p < end; ++i) {
+    if (i != want) continue;
+    const std::string item = stats.substr(p, stats.find('}', p) - p);
+    if (played) return JBool(item, "hasPlayed");
+    return JInt(item, "earnedRep", &v) ? v : 0;
+  }
+  return 0;
+}
+static void CountRace(const std::string &stats, const std::vector<std::pair<std::string, long long>> &badges) {
+  const std::string mode = JStr(stats, "mode_type"), character = JStr(stats, "selected_character"),
+                    archetype = JStr(stats, "archetype_used");
+  const bool win = JBool(stats, "win");
+  const std::vector<CtDef> defs = Crashtags();
+  // the division being played for: the lowest "ranked_<tier>_<rank>" tag not done yet
+  std::string rung;
+  int best = 1 << 30;
+  for (const CtDef &d : defs) {
+    int t = 0, r = 0;
+    if (sscanf_s(d.tier[0].obj[0].minor, "ranked_%d_%d", &t, &r) == 2 && g_state.ctDone[d.id] < d.ntiers && t * 100 + r < best) {
+      best = t * 100 + r;
+      rung = d.tier[0].obj[0].minor;
+    }
+  }
+  std::map<std::string, CtObj> keys;   // each counter once, however many tags use it
+  for (const CtDef &d : defs)
+    for (int k = 0; k < d.ntiers; ++k)
+      for (int i = 0; i < d.tier[k].nobj; ++i) keys.emplace(CtKey(d.tier[k].obj[i]), d.tier[k].obj[i]);
+  for (const auto &kv : keys) {
+    const CtObj &o = kv.second;
+    const std::string major = MajorName(o.major);
+    long long add = 0;
+    if (major == "badges") {
+      for (const auto &b : badges) if (b.first == o.minor && b.second >= o.unlockTier) ++add;
+    } else if (major == "stat" || major == "persistentstat") {
+      add = RaceStat(stats, o.minor, mode, character);
+    } else if (major == "wins" || major == "participate") {
+      add = (major == "participate" || win) && (rung == o.minor || RaceMatches(o.minor, mode, character, archetype)) ? 1 : 0;
+    } else if (major == "career") {
+      const long long v = CareerValue(stats, o.minor);
+      if (v > g_state.ct[kv.first]) g_state.ct[kv.first] = v;
+    }
+    if (add > 0) g_state.ct[kv.first] += add;
+  }
+  SaveState();
+}
+// The inside of "crashtags": pays what is met now, then every tag's state. `daily` is the daily part.
+static std::string CrashtagsJson(const std::string &daily) {
+  const std::vector<CtDef> defs = Crashtags();
+  std::string unlocked;
+  int count = 0;
+  for (bool again = true; again;) {   // again: "number of tags" tags count the ones just done
+    again = false;
+    for (const CtDef &d : defs) {
+      int &done = g_state.ctDone[d.id];
+      while (done < d.ntiers) {
+        const CtTier &t = d.tier[done];
+        bool met = true;
+        for (int i = 0; i < t.nobj; ++i) met = met && CtProgress(defs, t.obj[i]) >= t.obj[i].target;
+        if (!met) break;
+        char b[96];
+        sprintf_s(b, "%s{\"id\":%d,\"reward_val\":%d,\"tier\":%d}", unlocked.empty() ? "" : ",", d.id, t.reward, done);
+        unlocked += b;
+        g_state.scrap += t.reward;
+        Log("economy: challenge %d (%s) tier %d done -> +%d Scrap", d.id, CategoryName(d.category), done + 1, t.reward);
+        ++done;
+        ++count;
+        again = true;
+      }
+    }
+  }
+  if (count) SaveState();
+  std::string o = "\"crashtag_progress\":[";
+  bool first = true;
+  for (const CtDef &d : defs) {
+    const int done = g_state.ctDone[d.id];
+    const CtTier &t = d.tier[(std::min)(done, d.ntiers - 1)];
+    char b[96];
+    sprintf_s(b, "%s{\"id\":%d,\"current_tier\":%d,\"complete\":%s,\"objectives\":[", first ? "" : ",", d.id, done,
+              done >= d.ntiers ? "true" : "false");
+    o += b;
+    for (int i = 0; i < t.nobj; ++i) {
+      sprintf_s(b, "%s%lld", i ? "," : "", (std::min<long long>)(CtProgress(defs, t.obj[i]), t.obj[i].target));
+      o += b;
+    }
+    o += "]}";
+    first = false;
+  }
+  o += "]";
+  if (!unlocked.empty()) o += ",\"crashtags_unlocked\":[" + unlocked + "]";
+  if (!daily.empty()) o += "," + daily;
+  Log("economy: %d challenges tracked, %d tier(s) unlocked now", (int)defs.size(), count);
+  return o;
 }
 
 static std::string EndEvent(const std::string &m) {
@@ -686,7 +934,10 @@ static std::string EndEvent(const std::string &m) {
   }
   g_state.crates += gained;
   SaveState();
-  const std::string daily = DailyAfterRace(e == std::string::npos ? std::string() : m.substr(e), badges);
+  const std::string stats = e == std::string::npos ? std::string() : m.substr(e);
+  const std::string daily = DailyAfterRace(stats, badges);
+  CountRace(stats, badges);
+  const std::string tags = ",\"crashtags\":{" + CrashtagsJson(daily) + "}";
   const int need = LevelXp(g_state.tier);
   Log("economy: race -> %lld XP, %lld levels (level %lld, tier %lld/%lld, %lld of %d XP), crates %lld", xp, gained,
       g_state.level, g_state.tier, g_state.levelInTier, g_state.xpInLevel, need, g_state.crates);
@@ -696,7 +947,7 @@ static std::string EndEvent(const std::string &m) {
             "\"total_num_lootboxes\":%lld,\"total_currency\":%lld",
             g_state.level, g_state.levelInTier, g_state.tier, need - g_state.xpInLevel, need, gained, xp, g_state.crates,
             g_state.scrap);
-  return std::string("{\"data\":{") + out + daily + "}}";
+  return std::string("{\"data\":{") + out + tags + "}}";
 }
 
 static void ServerOnOpen(Socket *s) {
@@ -729,11 +980,13 @@ static void ServerOnMessage(Socket *s, const std::string &m) {
     out += ",\"authToken\":\"local-token\",\"displayName\":\"" + name + "\",\"newPlayer\":false,\"userId\":\"" + kUserId + "\"";
     // the balance and crates (exe+0x3CBA10 -> 0x3D79B0 -> 0x3D8BB0)
     LoadState();
+    // before the balance is written below: a challenge met by now pays here
+    const std::string tags = ",\"crashtags\":{" + CrashtagsJson(DailySignIn()) + "}";
     char sd[128];
     sprintf_s(sd, ",\"scriptData\":{\"total_currency\":%lld,\"total_num_lootboxes\":%lld", g_state.scrap, g_state.crates);
     if (MergeOwnedFromSave()) SaveState();
     const std::string owned = OwnedJson();
-    out += sd + DailySignIn() + ",\"owneditems\":" + owned + "}";
+    out += sd + tags + ",\"owneditems\":" + owned + "}";
     Log("economy: sign-in sends %d owned items", owned.size() > 2 ? (int)std::count(owned.begin(), owned.end(), ',') + 1 : 0);
     g_signedIn = true;
   } else if (cls == ".AccountDetailsRequest") {

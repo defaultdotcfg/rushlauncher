@@ -120,6 +120,7 @@ static void Card(const Session &s, const std::wstring &title, const std::wstring
   c.line1 = title;
   c.line2 = artist;
   c.line3 = album;
+  c.music = true;
   c.accent = 0xFF1DB954;
   if (overlay::g_hintSkip) c.hint = pt ? L"L3 / F8  \u2022  pr\u00F3xima" : L"L3 / F8  \u2022  next";
   try {

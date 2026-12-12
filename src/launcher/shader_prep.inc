@@ -33,12 +33,12 @@ struct ShaderPrepState
     ShaderExtractState ex;
 };
 
-// Overall progress 0..1000 for the single bar: reading the packs 40% (disk bound, 22-34 GB), translating 55%,
-// the rest 5% (each part's share goes to the others when it has nothing to do).
+// Overall progress 0..1000 for the single bar: reading the packs 5% (seconds: only the start-up packs hold shaders),
+// translating 90%, the rest 5% (each part's share goes to the others when it has nothing to do).
 static int PrepProgress(ShaderPrepState *st)
 {
     const int stage = st->stage, done = st->done, total = st->total;
-    const double wEx = st->extract ? 40 : 0, wTr = st->translate ? 55 : 0, wRest = 100 - wEx - wTr;
+    const double wEx = st->extract ? 5 : 0, wTr = st->translate ? 90 : 0, wRest = 100 - wEx - wTr;
     double f = 0;
     if (stage == 1) { long long t = st->ex.bytesTotal; f = wEx * (t > 0 ? (double)st->ex.bytesDone / (double)t : 0); }
     else if (stage == 2) f = wEx + wTr * (total > 0 ? (double)min(done, total) / total : 0);
@@ -580,7 +580,8 @@ static LRESULT CALLBACK PrepWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             DestroyWindow(hwnd);
             return 0;
         }
-        if (!IsWindowVisible(hwnd) && GetTickCount64() - g_prepStartTick > 300) ShowWindow(hwnd, SW_SHOWNA);
+        if (!IsWindowVisible(hwnd) && GetTickCount64() - g_prepStartTick > 300 && !g_hSplash) ShowWindow(hwnd, SW_SHOWNA);
+        if (g_hSplash && GetTickCount64() - g_prepStartTick > 3000) SplashClose();   // real work after all (new driver): show the popup
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     case WM_COMMAND:

@@ -44,6 +44,7 @@
 #include <windows.storage.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
+#include <iptypes.h>    // IP_ADAPTER_INFO: the room search (lan.inc; iphlpapi.h brings in macros that clash here)
 
 
 #pragma comment(lib, "d3d12.lib")
@@ -4306,6 +4307,8 @@ static const Keymap &GetKeymap() {
   return s_km;
 }
 
+namespace achpanel { static bool Input(DWORD buttons, float stickY); }   // ach_panel.inc
+
 static void PollInput(RawGamepadReading *pReading) {
   InitXInput();
   pReading->Timestamp = GetTickCount64() * 10000;
@@ -4445,6 +4448,13 @@ static void PollInput(RawGamepadReading *pReading) {
         if (fmod(now, 4.0) < 0.3) pReading->Buttons |= PAD_A;
       }
     } }
+
+  // the achievements screen is open: the game gets nothing
+  if (achpanel::Input(pReading->Buttons, pReading->LeftThumbstickY)) {
+    pReading->Buttons = 0;
+    pReading->LeftTrigger = pReading->RightTrigger = 0.0f;
+    pReading->LeftThumbstickX = pReading->LeftThumbstickY = pReading->RightThumbstickX = pReading->RightThumbstickY = 0.0f;
+  }
 
   // Diagnostics: log every change of the button mask, and how often the game
   // polls (tells us whether the engine reads input every frame).
@@ -7374,6 +7384,7 @@ static void PatchBootDoneFlag(HMODULE hExe) {
 #include "profile_switch.inc"
 #include "overlay.inc"   // cards over the game (now playing, ...)
 #include "achievements.inc"   // the game's achievements as overlay cards
+#include "ach_panel.inc"      // the achievements screen (main menu)
 #include "music.inc"
 #include "trax.inc"   // now-playing cards for the game's own soundtrack
 #include "presence.inc"   // what the player is doing (Discord)
@@ -7587,8 +7598,9 @@ static void PatchNullGuard1E40C0(HMODULE hExe) {
 
 // exe+0x1059B0 walks render items (0x60 bytes, word +0x50 = items in the group) and reads a 64-byte
 // transform at table[item+0x4C & 0xFFFFFF]. On the race-prep screen some items carry a garbage index
-// (0x48435C, 0xCF2E9D -> hundreds of MB past the table; crash exe+0xFD804). Such an item group is now
-// ends the walk for that frame (rsi = end, exe+0x1060E0). Same if the walk already ran past the end.
+// (0x48435C, 0xCF2E9D -> hundreds of MB past the table; crash exe+0xFD804). Only that item is skipped
+// (one record on, its group count is not trusted): ending the whole walk here left every later item undrawn
+// (cars missing from the garage and the reward screens). A walk already past the end still ends.
 static volatile LONG g_badXformSkips = 0;
 static void PatchBadTransformIndexFD7E0(HMODULE hExe) {
   // 1.80: and r8d,0xFFFFFF; shl r8,6; add r8,r11 (table base in r11), 14 bytes at exe+0x105B11.
@@ -7602,18 +7614,20 @@ static void PatchBadTransformIndexFD7E0(HMODULE hExe) {
   uint8_t *q = stub;
   uint64_t back = (uint64_t)(site + 14), skip = (uint64_t)hExe + 0x1060E0, cnt = (uint64_t)&g_badXformSkips;
   *q++ = 0x48; *q++ = 0x3B; *q++ = 0xB5; *q++ = 0xC8; *q++ = 0x00; *q++ = 0x00; *q++ = 0x00;  // cmp rsi, [rbp+0xC8] (end)
-  *q++ = 0x73; *q++ = 0x25;                                                         // jae bad (+37): walked past the end
+  *q++ = 0x73; *q++ = 0x48;                                                         // jae past (+72): walked past the end
   *q++ = 0x41; *q++ = 0x81; *q++ = 0xE0; *q++ = 0xFF; *q++ = 0xFF; *q++ = 0xFF; *q++ = 0x00;  // and r8d, 0xFFFFFF
   *q++ = 0x41; *q++ = 0x81; *q++ = 0xF8; *q++ = 0x00; *q++ = 0x00; *q++ = 0x10; *q++ = 0x00;  // cmp r8d, 0x100000
-  *q++ = 0x73; *q++ = 0x15;                                                         // jae bad (+21)
+  *q++ = 0x73; *q++ = 0x15;                                                         // jae bad (+21): skip this item
   *q++ = 0x49; *q++ = 0xC1; *q++ = 0xE0; *q++ = 0x06;                               // shl r8, 6
   *q++ = 0x4D; *q++ = 0x03; *q++ = 0xC3;                                            // add r8, r11
   *q++ = 0xFF; *q++ = 0x25; memset(q, 0, 4); q += 4; memcpy(q, &back, 8); q += 8;  // jmp back
   // bad: (r8 is only the index here, dead on this path)
   *q++ = 0x49; *q++ = 0xB8; memcpy(q, &cnt, 8); q += 8;                            // mov r8, &g_badXformSkips
   *q++ = 0xF0; *q++ = 0x41; *q++ = 0xFF; *q++ = 0x00;                               // lock inc dword [r8]
-  // The group count of a garbage item is garbage too, so stepping over it can run past the end and
-  // loop forever: end the whole walk for this frame instead (rsi = end).
+  *q++ = 0x48; *q++ = 0x83; *q++ = 0xC6; *q++ = 0x60;                               // add rsi, 0x60 (one record)
+  *q++ = 0x45; *q++ = 0x32; *q++ = 0xD2;                                            // xor r10b, r10b
+  *q++ = 0xFF; *q++ = 0x25; memset(q, 0, 4); q += 4; memcpy(q, &skip, 8); q += 8;  // jmp exe+0x1060E0
+  // past the end: finish the walk
   *q++ = 0x48; *q++ = 0x8B; *q++ = 0xB5; *q++ = 0xC8; *q++ = 0x00; *q++ = 0x00; *q++ = 0x00;  // mov rsi, [rbp+0xC8]
   *q++ = 0xFF; *q++ = 0x25; memset(q, 0, 4); q += 4; memcpy(q, &skip, 8); q += 8;  // jmp exe+0x1060E0
   FlushInstructionCache(GetCurrentProcess(), stub, (size_t)(q - stub));
@@ -7814,9 +7828,11 @@ static void PatchAllocThunk(HMODULE hExe) {
   mouse::Install(hExe);
   lang::Install(hExe);
   mainmenu::Install(hExe);
+  pausemenu::Install(hExe);
   profsw::Install(hExe);
   overlay::Install();
   ach::Install(hExe);
+  achpanel::Install();
   music::Install(hExe);
   trax::Install(hExe);
   presence::Install(hExe);
@@ -8728,7 +8744,7 @@ static void DeferReleaseTick() {
   for (ID3D12Resource *r : drop) g_TrueResRelease(r);
   if ((f % 600) == 0) log_line("[defer] frame %ld: %zu resource(s) waiting, %ld deferred so far\r\n", (long)f, pending, (long)g_deferTotal);
   { static LONG s_lastSkips = 0; LONG s = g_badXformSkips;
-    if (s != s_lastSkips) { log_line("[race] exe+0xFD7E0: %ld render item walk(s) cut short on a bad item so far (frame %ld)\r\n", (long)s, (long)f); s_lastSkips = s; } }
+    if (s != s_lastSkips) { log_line("[race] exe+0xFD7E0: %ld render item(s) with a bad transform skipped so far (frame %ld)\r\n", (long)s, (long)f); s_lastSkips = s; } }
   { static LONG s_lastHub = 0; LONG s = g_hubNullSkips;
     if (s != s_lastHub) { log_line("[race] exe+0x3B0D2E: %ld hub widget update(s) skipped (null) so far (frame %ld)\r\n", (long)s, (long)f); s_lastHub = s; } }
 }
@@ -12773,6 +12789,7 @@ static DWORD WINAPI HangWatchdogThread(LPVOID) {
 
 #include "photo_capture.h"
 #include "overlay_gpu.inc"   // the overlay card drawn into the back buffer
+#include "splash.inc"        // the legal screen the launcher shows while the game loads
 static ID3D12Resource* PhotoCurrentBackBuffer() {
   UINT idx = 0; IDXGISwapChain3* sc3 = nullptr;
   if (g_pMainSwapChain && SUCCEEDED(g_pMainSwapChain->QueryInterface(__uuidof(IDXGISwapChain3), (void**)&sc3)) && sc3) { idx = sc3->GetCurrentBackBufferIndex(); sc3->Release(); }
@@ -12792,6 +12809,7 @@ EXTERN_C HRESULT WINAPI OnRushDXGIXPresentArray(
   MemScanTick(frame_count);
   { static bool s_wd = false; if (!s_wd) { s_wd = true; if (GetEnvironmentVariableA("ONRUSH_NO_HANG_DUMP", nullptr, 0) == 0) CloseHandle(CreateThread(nullptr, 0, HangWatchdogThread, nullptr, 0, nullptr)); } }
   Photo_OnPresent(PhotoCurrentBackBuffer());   // F12 photo export (photo_capture.h); must run before the counter reset
+  Splash_OnPresent(PhotoCurrentBackBuffer(), frame_count);
   { static const bool s_rst = GetEnvironmentVariableA("ONRUSH_NO_CTR_RESET", nullptr, 0) == 0; if (s_rst) ResetCountersOnQueue(); }
   { static const bool s_pd = GetEnvironmentVariableA("ONRUSH_DEBUG_POSDUMP", nullptr, 0) > 0 || GetEnvironmentVariableA("ONRUSH_DBG_REGION", nullptr, 0) > 0; if (s_pd && (frame_count % 600) == 300) DumpDbgRegion(frame_count); }
 
@@ -13103,11 +13121,11 @@ EXTERN_C HRESULT WINAPI OnRushDXGIXPresentArray(
       static int s_burstOff = -1; if (s_burstOff < 0) s_burstOff = InputEnvFlag("ONRUSH_NO_BURST_KEY") ? 1 : 0;
       if (!s_burstOff) {
         bool dn = (GetAsyncKeyState(VK_F11) & 0x8000) != 0;
-        static int s_dlArm = 0;
-        if (g_drawList) { InterlockedExchange(&g_drawList, 0); }            // the frame that was being logged just ended
-        if (s_dlArm) { InterlockedExchange(&g_drawList, 1); s_dlArm = 0; }  // log the draws of the next frame
+        static int s_dlLeft = 0;   // frames still to log: two, so a flicker every other frame can be compared
+        InterlockedExchange(&g_drawList, s_dlLeft > 0 ? 1 : 0);             // log the draws of the next frame
+        if (s_dlLeft > 0) --s_dlLeft;
         { static long s_dlFrame = -2; if (s_dlFrame == -2) { char e[32]; s_dlFrame = GetEnvironmentVariableA("ONRUSH_DL_FRAME", e, sizeof(e)) > 0 ? atol(e) : -1; }
-          if (s_dlFrame > 0 && (long)frame_count == s_dlFrame) { s_dlArm = 1; log_line("[burst] auto dl at frame %lu\r\n", (unsigned long)frame_count); } }
+          if (s_dlFrame > 0 && (long)frame_count == s_dlFrame) { s_dlLeft = 2; log_line("[burst] auto dl at frame %lu\r\n", (unsigned long)frame_count); } }
         // Unattended tests: ONRUSH_BURST_EVERY=N starts a 12-frame burst every N frames (log lines always; the
         // backbuffer image only for every ONRUSH_BURST_DUMP_K-th burst, 0 = never).
         static long s_autoEvery = -2, s_autoK = 0, s_autoIdx = 0; static bool s_burstManual = false, s_burstDump = false;
@@ -13116,9 +13134,9 @@ EXTERN_C HRESULT WINAPI OnRushDXGIXPresentArray(
           s_autoEvery = GetEnvironmentVariableA("ONRUSH_BURST_EVERY", e, sizeof(e)) > 0 ? atol(e) : -1;
           s_autoK = GetEnvironmentVariableA("ONRUSH_BURST_DUMP_K", k, sizeof(k)) > 0 ? atol(k) : 0;
         }
-        if (dn && !s_f11prev && s_burstLeft == 0) { s_dlArm = 1; s_burstLeft = 12; s_burstManual = true; s_burstDump = true; log_line("[burst] F11: capturing 12 frames from frame %lu\r\n", (unsigned long)frame_count); }
+        if (dn && !s_f11prev && s_burstLeft == 0) { s_dlLeft = 2; s_burstLeft = 12; s_burstManual = true; s_burstDump = true; log_line("[burst] F11: capturing 12 frames from frame %lu\r\n", (unsigned long)frame_count); }
         else if (s_autoEvery > 0 && s_burstLeft == 0 && frame_count > 0 && (frame_count % (unsigned long)s_autoEvery) == 0) {
-          s_burstLeft = 12; s_burstManual = false; ++s_autoIdx; s_burstDump = s_autoK > 0 && (s_autoIdx % s_autoK) == 0;
+          s_dlLeft = 2; s_burstLeft = 12; s_burstManual = false; ++s_autoIdx; s_burstDump = s_autoK > 0 && (s_autoIdx % s_autoK) == 0;
           log_line("[burst] auto #%ld from frame %lu (dump=%d, phase rva=0x%llX)\r\n", s_autoIdx, (unsigned long)frame_count, s_burstDump ? 1 : 0, (unsigned long long)CurrentPhaseVtblRva());
         }
         s_f11prev = dn;
@@ -13689,6 +13707,26 @@ static LONG WINAPI VectoredCrashHandler(PEXCEPTION_POINTERS pExInfo) {
     uint8_t *hx = (uint8_t *)GetModuleHandleW(nullptr);
     static volatile LONG s_walkAv = 0;
     LONG n = InterlockedIncrement(&s_walkAv);
+    // exe+0x105E4F reads the item's level-of-detail entry through an index taken from the item: only the item
+    // is bad. Go on with the next record, so the rest of the list is still drawn (up to 256 a frame: past
+    // that the list itself is gone and the walk ends as below).
+    static thread_local LONG t_frame = -1, t_skips = 0;
+    if (t_frame != g_deferFrame) { t_frame = g_deferFrame; t_skips = 0; }
+    if ((uint8_t *)pExInfo->ExceptionRecord->ExceptionAddress == hx + 0x105E4F && c->Rsi < *(DWORD64 *)(c->Rbp + 0xC8) &&
+        ++t_skips <= 256) {
+      if (n <= 10 || (n % 1000) == 0)
+        log_line("[race] bad item (lod %08X, transform %08X, group %u), %lld record(s) after it -> skipped (%ld so far)\r\n",
+                 *(uint32_t *)(c->Rsi + 0x48), *(uint32_t *)(c->Rsi + 0x4C), (unsigned)*(uint16_t *)(c->Rsi + 0x50),
+                 (long long)((*(DWORD64 *)(c->Rbp + 0xC8) - c->Rsi) / 0x60) - 1, (long)n);
+      c->R14 = *(uint32_t *)(c->Rsp + 0x44);
+      c->R15 = *(uint32_t *)(c->Rbp + 0xF0);
+      c->R9 = *(DWORD64 *)(c->Rbp + 0xD8);
+      c->R11 = *(DWORD64 *)(c->Rsp + 0x60);
+      c->R10 &= ~(DWORD64)0xFF;
+      c->Rsi += 0x60;
+      c->Rip = (DWORD64)(hx + 0x1060E0);
+      return EXCEPTION_CONTINUE_EXECUTION;
+    }
     if (n <= 10 || (n % 100) == 0)
       log_line("[race] render item walk AV at exe+0x%llX -> walk ended (%ld so far)\r\n",
                (unsigned long long)((uint8_t *)pExInfo->ExceptionRecord->ExceptionAddress - hx), (long)n);
@@ -13708,6 +13746,30 @@ static LONG WINAPI VectoredCrashHandler(PEXCEPTION_POINTERS pExInfo) {
     static volatile LONG s_listAv = 0;
     LONG n = InterlockedIncrement(&s_listAv);
     if (n <= 10 || (n % 100) == 0) log_line("[race] bad render list at exe+0x1497D5 -> job skipped (%ld so far)\r\n", (long)n);
+    return EXCEPTION_CONTINUE_EXECUTION;
+  } else if (code == 0xC0000005 && pExInfo->ContextRecord &&
+             (uint8_t *)pExInfo->ExceptionRecord->ExceptionAddress == (uint8_t *)GetModuleHandleW(nullptr) + 0x1DD690 &&
+             *(uint8_t **)pExInfo->ContextRecord->Rsp == (uint8_t *)GetModuleHandleW(nullptr) + 0x193912) {
+    // exe+0x1938B0 refreshes a list of render records; the resource of one is gone (MVP screen of an online
+    // match). Drop the return address and go to the next record, leaving this one marked as still to do.
+    PCONTEXT c = pExInfo->ContextRecord;
+    c->Rsp += 8;
+    c->Rip = (DWORD64)((uint8_t *)GetModuleHandleW(nullptr) + 0x19392F);
+    static volatile LONG s_recAv = 0;
+    LONG n = InterlockedIncrement(&s_recAv);
+    if (n <= 10 || (n % 100) == 0) log_line("[race] missing resource at exe+0x193912 -> record skipped (%ld so far)\r\n", (long)n);
+    return EXCEPTION_CONTINUE_EXECUTION;
+  } else if (code == 0xC0000005 && pExInfo->ContextRecord &&
+             (uint8_t *)pExInfo->ExceptionRecord->ExceptionAddress == (uint8_t *)GetModuleHandleW(nullptr) + 0x11BFC7) {
+    // exe+0x11BF..: a float calculation reads an object whose memory was reused. Answer 0 and leave through its
+    // own epilogue (exe+0x11C031 restores the saved registers).
+    PCONTEXT c = pExInfo->ContextRecord;
+    c->Xmm0.Low = 0;
+    c->Xmm0.High = 0;
+    c->Rip = (DWORD64)((uint8_t *)GetModuleHandleW(nullptr) + 0x11C031);
+    static volatile LONG s_calcAv = 0;
+    LONG n = InterlockedIncrement(&s_calcAv);
+    if (n <= 10 || (n % 100) == 0) log_line("[race] stale object at exe+0x11BFC7 -> 0 (%ld so far)\r\n", (long)n);
     return EXCEPTION_CONTINUE_EXECUTION;
   } else if (code == 0xC0000005 && pExInfo->ContextRecord &&
              (uint8_t *)pExInfo->ExceptionRecord->ExceptionAddress == (uint8_t *)GetModuleHandleW(nullptr) + 0x1DD690 &&

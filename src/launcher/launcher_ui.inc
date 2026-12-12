@@ -100,8 +100,13 @@ static bool g_vsyncOn = true, g_d3dDebugOn = false, g_verboseOn = false, g_skipI
 static HWND g_hSkipIntroChk = nullptr;
 #define ID_MINIMIZE_CHK   1023
 #define ID_THEME_COMBO    1031
+#define ID_CARDPOS_COMBO  1032
+#define ID_CARDLOOK_COMBO 1033
+#define TIMER_HANDOVER    71   // waiting for the game window, to give it the focus
 static bool g_minimizeOn = false, g_minimizedForGame = false;
 static HWND g_hMinimizeChk = nullptr, g_hThemeCombo = nullptr;
+static HWND g_hCardPosCombo = nullptr, g_hCardLookCombo = nullptr;
+static const wchar_t *const kCardCorners[4] = { L"BottomLeft", L"BottomRight", L"TopLeft", L"TopRight" };
 static bool g_showAdvanced = false, g_showLog = false;
 static bool g_discordOn = true;
 static char g_discordAppId[64] = {};
@@ -138,7 +143,8 @@ enum UiStr {
     S_HOME_TITLE, S_HOME_HINT, S_INSTALL_TITLE, S_INSTALL_HINT, S_INSTALL_READY, S_INSTALL_MISSING,
     S_PATCH_ASK, S_PICK_PATCH, S_BAD_PATCH, S_PATCH_CONFIRM, S_PATCH_PROGRESS, S_PATCH_FAIL, S_HOME_PROFILE, S_HOME_PLAYTIME,
     S_MINIMIZE, S_THEME, S_THEME_DARK, S_THEME_LIGHT, S_TAB_SETTINGS, S_OLD_GAME, S_LOST_COPY, S_ASPECT, S_GFXDIAG, S_REPORT, S_REPORT_OK, S_REPORT_FAIL, S_PORT_SYNC_FAIL,
-    S_BASE_GAME, S_GAME_UPDATE, S_COPY_MISSING, S_UPD_MISSING, S_NEED_UPDATE, S_SUPPORT, S_DONATE, S_COUNT
+    S_BASE_GAME, S_GAME_UPDATE, S_COPY_MISSING, S_UPD_MISSING, S_NEED_UPDATE, S_SUPPORT, S_DONATE,
+    S_CARDPOS, S_CARDLOOK, S_POS_BL, S_POS_BR, S_POS_TL, S_POS_TR, S_LOOK_SOLID, S_LOOK_SEE, S_COUNT
 };
 static const wchar_t *kUiStr[S_COUNT][3] = {
     { L"CONFIGURAÇÕES", L"SETTINGS", L"CONFIGURACIÓN" },
@@ -262,6 +268,14 @@ static const wchar_t *kUiStr[S_COUNT][3] = {
     { L"Falta a atualização", L"Update missing", L"Falta la actualización" },
     { L"SUPORTE", L"SUPPORT", L"SOPORTE" },
     { L"\u2665 Apoie o projeto", L"\u2665 Support us", L"\u2665 Apoya el dev" },
+    { L"Posição dos balões", L"Balloon position", L"Posición de los globos" },
+    { L"Aparência dos balões", L"Balloon look", L"Aspecto de los globos" },
+    { L"Inferior esquerdo", L"Bottom left", L"Abajo a la izquierda" },
+    { L"Inferior direito", L"Bottom right", L"Abajo a la derecha" },
+    { L"Superior esquerdo", L"Top left", L"Arriba a la izquierda" },
+    { L"Superior direito", L"Top right", L"Arriba a la derecha" },
+    { L"Sólidos", L"Solid", L"Sólidos" },
+    { L"Transparentes", L"Transparent", L"Transparentes" },
 };
 static const wchar_t *T(UiStr s) { return kUiStr[s][g_uiLang]; }
 
@@ -678,6 +692,7 @@ static void DrawRailGameStatus(Gdiplus::Graphics &g)
 #include "photos_ui.inc"
 #include "controls_ui.inc"
 #include "online_ui.inc"
+#include "achievements_ui.inc"
 
 // Background of the content column (Jogar, Configurações, Perfis): the launcher's own colours, a soft vertical
 // gradient from the card colour to the main background.
@@ -697,13 +712,13 @@ static void DrawHero(HDC hdc)
     Gdiplus::SolidBrush bg(GPC(COLOR_BG_MAIN));
     g.FillRectangle(&bg, 0, 0, UI_HERO_W, UI_H);
     // Playlist, Fotos and Controles cover the column completely: skip the backdrop there.
-    if (g_tab != 1 && g_tab != 4 && g_tab != 5 && g_tab != 6) DrawBackdrop(g);
+    if (g_tab != 1 && g_tab != 4 && g_tab != 5 && g_tab != 7) DrawBackdrop(g);
     Gdiplus::SolidBrush railBase(GPC(COLOR_BG_MAIN));
     g.FillRectangle(&railBase, 0, 0, 216, UI_H);
     if (g_tab == 1) { PlDrawHero(g); return; }
     if (g_tab == 4) { PhDrawHero(g); DrawRailBrand(g); return; }
     if (g_tab == 5) { KbDrawHero(g); DrawRailBrand(g); return; }
-    if (g_tab == 6) { OnDrawHero(g); DrawRailBrand(g); return; }
+    if (g_tab == 7) { AcDrawHero(g); DrawRailBrand(g); return; }
     if (g_showLog)
     {   // the log fills the content column only; the rail (logo, tabs, status) stays as it is
         Gdiplus::SolidBrush dim(GPC(COLOR_BG_LOG));
@@ -767,6 +782,7 @@ static void DrawPanel(HDC hdc)
     }
     if (g_tab == 3) { ProfDrawPanel(hdc); return; }
     if (g_tab == 4) { PhDrawPanel(hdc); return; }
+    if (g_tab == 7) { AcDrawPanel(hdc); return; }
     if (g_tab == 5) { KbDrawPanel(hdc); return; }
     if (g_tab == 6) { OnDrawPanel(hdc); return; }
 
@@ -779,7 +795,8 @@ static void DrawPanel(HDC hdc)
     struct { int x, y; const wchar_t *t; } labels[] = {
         { UI_PANEL_X, 58, T(S_MODE) }, { UI_PANEL_X + third + 12, 58, T(S_ASPECT) }, { UI_PANEL_X + 2 * (third + 12), 58, T(S_RES) },
         { UI_PANEL_X, 120, T(S_TEXTLANG) }, { X2, 120, T(S_VOICELANG) },
-        { UI_PANEL_X, 256, T(S_PHOTO) }, { X2, 256, T(S_THEME) }, { UI_PANEL_X, 320, T(S_SAVEDIR) } };
+        { UI_PANEL_X, 256, T(S_PHOTO) }, { X2, 256, T(S_THEME) }, { UI_PANEL_X, 320, T(S_SAVEDIR) },
+        { UI_PANEL_X, 416, T(S_CARDPOS) }, { X2, 416, T(S_CARDLOOK) } };
     for (auto &l : labels) TextOutW(hdc, l.x, l.y, l.t, (int)wcslen(l.t));
     GfxDrawColumn(hdc);
     SelectObject(hdc, g_hFontUI);
@@ -799,7 +816,7 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT *di)
     bool disabled = (di->itemState & ODS_DISABLED) != 0;
     wchar_t text[128] = {};
     GetWindowTextW(di->hwndItem, text, 128);
-    bool isNav = id == ID_TAB_HOME || id == ID_TAB_SETTINGS || id == ID_TAB_PLAYLIST || id == ID_TAB_SETUP || id == ID_TAB_PHOTOS || id == ID_TAB_CONTROLS || id == ID_TAB_ONLINE;
+    bool isNav = id == ID_TAB_HOME || id == ID_TAB_SETTINGS || id == ID_TAB_PLAYLIST || id == ID_TAB_SETUP || id == ID_TAB_PHOTOS || id == ID_TAB_CONTROLS || id == ID_TAB_ONLINE || id == ID_TAB_ACH;
     const bool isSupport = id == ID_SUP_GITHUB || id == ID_SUP_DISCORD || id == ID_SUP_KOFI;
     HBRUSH ownerBg = isNav || isSupport ? CreateSolidBrush(COLOR_BG_MAIN) : g_hBrushCard;
     FillRect(hdc, &r, ownerBg);
@@ -811,7 +828,7 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT *di)
     {
         bool active = (id == ID_TAB_HOME && g_tab == 0) || (id == ID_TAB_PLAYLIST && g_tab == 1) ||
                       (id == ID_TAB_SETTINGS && g_tab == 2) || (id == ID_TAB_SETUP && g_tab == 3) || (id == ID_TAB_PHOTOS && g_tab == 4) ||
-                      (id == ID_TAB_CONTROLS && g_tab == 5) || (id == ID_TAB_ONLINE && g_tab == 6);
+                      (id == ID_TAB_CONTROLS && g_tab == 5) || (id == ID_TAB_ONLINE && g_tab == 6) || (id == ID_TAB_ACH && g_tab == 7);
         FillRound(hdc, r, 8, active ? g_pal.navActive : COLOR_BG_MAIN, active ? COLOR_BORDER : COLOR_BG_MAIN);
         SelectObject(hdc, active ? g_hFontUIBold : g_hFontUI);
         SetTextColor(hdc, active ? COLOR_TEXT_PRIMARY : COLOR_TEXT_MUTED);
@@ -824,12 +841,12 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT *di)
         }
         return;
     }
-    bool isToggle = (id == ID_PL_ENABLE || id == ID_PL_SPOTIFY || id == ID_PL_SHUFFLE || id == ID_PL_CARDS || id == ID_VSYNC_CHK || id == ID_DISCORD_CHK || id == ID_D3DDEBUG_CHK || id == ID_VERBOSE_CHK || id == ID_GFXDIAG_CHK || id == ID_SKIPINTRO_CHK || id == ID_BTN_ADVANCED || id == ID_PROF_UNLOCK || id == ID_PROF_UNLOCKALL || id == ID_PROF_LIVERIES || id == ID_PROF_ECONOMY || id == ID_MINIMIZE_CHK || id == ID_ON_UPNP);
+    bool isToggle = (id == ID_PL_ENABLE || id == ID_PL_SPOTIFY || id == ID_PL_SHUFFLE || id == ID_PL_CARDS || id == ID_PL_NOTICES || id == ID_VSYNC_CHK || id == ID_DISCORD_CHK || id == ID_D3DDEBUG_CHK || id == ID_VERBOSE_CHK || id == ID_GFXDIAG_CHK || id == ID_SKIPINTRO_CHK || id == ID_BTN_ADVANCED || id == ID_PROF_UNLOCK || id == ID_PROF_UNLOCKALL || id == ID_PROF_LIVERIES || id == ID_PROF_ECONOMY || id == ID_PROF_SHORT || id == ID_MINIMIZE_CHK || id == ID_ON_UPNP || id == ID_ON_ENABLE);
     if (isToggle)
     {
-        bool on = id == ID_ON_UPNP ? g_config.onlineUpnp != 0 : id == ID_PL_ENABLE ? g_config.musicEnabled != 0 : id == ID_PL_SPOTIFY ? g_config.musicSpotify != 0 : id == ID_PL_SHUFFLE ? g_config.musicShuffle != 0 : id == ID_PL_CARDS ? g_config.overlayCards != 0 :
+        bool on = id == ID_ON_UPNP ? g_config.onlineUpnp != 0 : id == ID_ON_ENABLE ? g_config.onlineOn != 0 : id == ID_PL_ENABLE ? g_config.musicEnabled != 0 : id == ID_PL_SPOTIFY ? g_config.musicSpotify != 0 : id == ID_PL_SHUFFLE ? g_config.musicShuffle != 0 : id == ID_PL_CARDS ? g_config.overlayCards != 0 : id == ID_PL_NOTICES ? g_config.overlayNotices != 0 :
                   id == ID_VSYNC_CHK ? g_vsyncOn : id == ID_DISCORD_CHK ? g_discordOn : id == ID_D3DDEBUG_CHK ? g_d3dDebugOn :
-                  id == ID_VERBOSE_CHK ? g_verboseOn : id == ID_GFXDIAG_CHK ? g_gfxDiagOn : id == ID_SKIPINTRO_CHK ? g_skipIntroOn : id == ID_MINIMIZE_CHK ? g_minimizeOn : (id == ID_PROF_UNLOCK || id == ID_PROF_UNLOCKALL || id == ID_PROF_LIVERIES || id == ID_PROF_ECONOMY) ? ProfUnlockSwitchOn(id) : g_showAdvanced;
+                  id == ID_VERBOSE_CHK ? g_verboseOn : id == ID_GFXDIAG_CHK ? g_gfxDiagOn : id == ID_SKIPINTRO_CHK ? g_skipIntroOn : id == ID_MINIMIZE_CHK ? g_minimizeOn : (id == ID_PROF_UNLOCK || id == ID_PROF_UNLOCKALL || id == ID_PROF_LIVERIES || id == ID_PROF_ECONOMY || id == ID_PROF_SHORT) ? ProfUnlockSwitchOn(id) : g_showAdvanced;
         if (id == ID_BTN_ADVANCED)
         {   // disclosure row
             SelectObject(hdc, g_hFontUI);
@@ -1033,6 +1050,15 @@ static void ApplyUiLanguage(HWND hwnd)
     SendMessageW(g_hThemeCombo, CB_ADDSTRING, 0, (LPARAM)T(S_THEME_LIGHT));
     SendMessageW(g_hThemeCombo, CB_SETCURSEL, g_pal.dark ? 0 : 1, 0);
     SetWindowTextW(g_hMinimizeChk, T(S_MINIMIZE));
+    SendMessageW(g_hCardPosCombo, CB_RESETCONTENT, 0, 0);
+    for (int i = 0; i < 4; ++i) SendMessageW(g_hCardPosCombo, CB_ADDSTRING, 0, (LPARAM)T((UiStr)(S_POS_BL + i)));
+    int corner = 0;
+    for (int i = 1; i < 4; ++i) if (_wcsicmp(g_config.cardCorner, kCardCorners[i]) == 0) corner = i;
+    SendMessageW(g_hCardPosCombo, CB_SETCURSEL, corner, 0);
+    SendMessageW(g_hCardLookCombo, CB_RESETCONTENT, 0, 0);
+    SendMessageW(g_hCardLookCombo, CB_ADDSTRING, 0, (LPARAM)T(S_LOOK_SOLID));
+    SendMessageW(g_hCardLookCombo, CB_ADDSTRING, 0, (LPARAM)T(S_LOOK_SEE));
+    SendMessageW(g_hCardLookCombo, CB_SETCURSEL, g_config.cardOpacity < 100 ? 1 : 0, 0);
     GfxFill(false);
 
     SetWindowTextW(g_hVsyncChk, T(S_VSYNC));
@@ -1052,7 +1078,8 @@ static void ApplyUiLanguage(HWND hwnd)
     if (g_hProfList) ProfApplyLanguage();
     if (g_hPhList) PhApplyLanguage();
     if (g_hKbList) KbApplyLanguage();
-    if (g_hOnList) OnApplyLanguage();
+    if (g_hOnEnable) OnApplyLanguage();
+    if (g_hTabAch) AcApplyLanguage();
     InvalidateRect(hwnd, nullptr, TRUE);
 }
 
@@ -1118,6 +1145,8 @@ static void BeginShaderPrep(HWND hwnd, bool launch)
     EnableWindow(g_hBtnLaunch, FALSE);
     SetWindowTextW(g_hBtnLaunch, T(S_PREP));
     StartShaderPrep(hwnd, g_gameDirShown);
+    // nothing to translate: the legal screen goes up right on the click
+    if (launch && !g_prep->extract && !g_prep->translate) SplashShow(g_config.windowMode, g_config.width, g_config.height);
 }
 
 static void CreateThemeBrushes()
@@ -1137,24 +1166,48 @@ static void ApplyTheme(HWND hwnd, bool dark)
     CreateThemeBrushes();
     BOOL d = dark ? TRUE : FALSE;
     DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &d, sizeof(d));
-    HWND combos[] = { g_hUiLangCombo, g_hResCombo, g_hModeCombo, g_hAspectCombo, g_hTextLangCombo, g_hVoiceLangCombo, g_hPhotoFmtCombo, g_hThemeCombo, g_hPlCombo, g_hKbIcons, g_hKbPadMode, g_hKbHaptic };
+    HWND combos[] = { g_hUiLangCombo, g_hResCombo, g_hModeCombo, g_hAspectCombo, g_hTextLangCombo, g_hVoiceLangCombo, g_hPhotoFmtCombo, g_hThemeCombo, g_hCardPosCombo, g_hCardLookCombo, g_hPlCombo, g_hKbIcons, g_hKbPadMode, g_hKbHaptic };
     for (HWND c : combos) if (c) SetWindowTheme(c, dark ? L"DarkMode_CFD" : L"CFD", nullptr);
     GfxApplyTheme(dark);
     HWND lists[] = { g_hLogEdit, g_hProfList, g_hPhList, g_hKbList, g_hPlList };
     for (HWND l : lists) if (l) SetWindowTheme(l, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
     PhApplyThemeColors();
     KbApplyThemeColors();
-    OnApplyThemeColors();
     RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+}
+
+// The game's main window, once it shows one (not its black bars or other tool windows).
+static HWND GameWindowOf(DWORD pid)
+{
+    struct Find { DWORD pid; HWND hwnd; } f = { pid, nullptr };
+    EnumWindows([](HWND w, LPARAM p) -> BOOL {
+        Find *f = (Find *)p;
+        DWORD owner = 0;
+        GetWindowThreadProcessId(w, &owner);
+        if (owner != f->pid || !IsWindowVisible(w) || GetWindow(w, GW_OWNER) || (GetWindowLongPtrW(w, GWL_EXSTYLE) & WS_EX_TOOLWINDOW)) return TRUE;
+        f->hwnd = w;
+        return FALSE;
+    }, (LPARAM)&f);
+    return f.hwnd;
+}
+
+static DWORD g_handoverPid = 0;
+static ULONGLONG g_handoverFrom = 0;
+
+static void OnHandover(HWND hwnd)
+{
+    const HWND game = GameWindowOf(g_handoverPid);
+    if (!game && GetTickCount64() - g_handoverFrom < 120000) return;
+    KillTimer(hwnd, TIMER_HANDOVER);
+    if (game && GetForegroundWindow() == hwnd) SetForegroundWindow(game);   // not when the user went elsewhere
+    if (g_minimizeOn && !IsIconic(hwnd)) { g_minimizedForGame = true; ShowWindow(hwnd, SW_MINIMIZE); }
 }
 
 static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     if (msg == WM_NOTIFY && PhHandleNotify(hwnd, (NMHDR *)lParam)) return 0;
     if (msg == WM_NOTIFY && KbHandleNotify(hwnd, (NMHDR *)lParam)) return 0;
-    if (msg == WM_NOTIFY && OnHandleNotify(hwnd, (NMHDR *)lParam)) return 0;
     if (msg == WM_UPNP_STATE) { OnUpnpState(hwnd); return 0; }
-    if (msg == WM_LAN_ROOMS) { OnRoomsFound(hwnd, (std::vector<LanRoom> *)lParam); return 0; }
     if (g_hTabSettings) { LRESULT plr = 0; if (PlHandleMessage(hwnd, msg, wParam, lParam, &plr)) return plr; }
     switch (msg)
     {
@@ -1201,7 +1254,9 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         g_hVoiceLangCombo = CreateWindowW(WC_COMBOBOXW, L"", comboStyle, X2, 140, HALF, 300, hwnd, (HMENU)ID_VOICELANG_COMBO, nullptr, nullptr);
         g_hPhotoFmtCombo = CreateWindowW(WC_COMBOBOXW, L"", comboStyle, X, 276, HALF, 200, hwnd, (HMENU)ID_PHOTOFMT_COMBO, nullptr, nullptr);
         g_hThemeCombo = CreateWindowW(WC_COMBOBOXW, L"", comboStyle, X2, 276, HALF, 200, hwnd, (HMENU)ID_THEME_COMBO, nullptr, nullptr);
-        HWND combos[] = { g_hUiLangCombo, g_hResCombo, g_hModeCombo, g_hAspectCombo, g_hTextLangCombo, g_hVoiceLangCombo, g_hPhotoFmtCombo, g_hThemeCombo };
+        g_hCardPosCombo = CreateWindowW(WC_COMBOBOXW, L"", comboStyle, X, 434, HALF, 200, hwnd, (HMENU)ID_CARDPOS_COMBO, nullptr, nullptr);
+        g_hCardLookCombo = CreateWindowW(WC_COMBOBOXW, L"", comboStyle, X2, 434, HALF, 200, hwnd, (HMENU)ID_CARDLOOK_COMBO, nullptr, nullptr);
+        HWND combos[] = { g_hUiLangCombo, g_hResCombo, g_hModeCombo, g_hAspectCombo, g_hTextLangCombo, g_hVoiceLangCombo, g_hPhotoFmtCombo, g_hThemeCombo, g_hCardPosCombo, g_hCardLookCombo };
         for (HWND c : combos) SetWindowTheme(c, g_pal.dark ? L"DarkMode_CFD" : L"CFD", nullptr);
 
         DWORD od = WS_VISIBLE | WS_CHILD | WS_TABSTOP | BS_OWNERDRAW;
@@ -1218,10 +1273,10 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         g_hSaveEdit = CreateWindowW(L"EDIT", g_config.savePath, es, X + 10, 347, W - 68, 20, hwnd, (HMENU)ID_SAVE_EDIT, nullptr, nullptr);
         CreateWindowW(L"BUTTON", L"…", od, X + W - 40, 340, 40, 32, hwnd, (HMENU)ID_SAVE_BROWSE, nullptr, nullptr);
 
-        g_hAdvBtn = CreateWindowW(L"BUTTON", L"", od, X, 450, W, 24, hwnd, (HMENU)ID_BTN_ADVANCED, nullptr, nullptr);
-        g_hD3DDebugChk = CreateWindowW(L"BUTTON", L"", od & ~WS_VISIBLE, X, 476, W, 24, hwnd, (HMENU)ID_D3DDEBUG_CHK, nullptr, nullptr);
-        g_hVerboseChk = CreateWindowW(L"BUTTON", L"", od & ~WS_VISIBLE, X, 502, W, 24, hwnd, (HMENU)ID_VERBOSE_CHK, nullptr, nullptr);
-        g_hGfxDiagChk = CreateWindowW(L"BUTTON", L"", od & ~WS_VISIBLE, X, 528, W, 24, hwnd, (HMENU)ID_GFXDIAG_CHK, nullptr, nullptr);
+        g_hAdvBtn = CreateWindowW(L"BUTTON", L"", od, X, 468, W, 24, hwnd, (HMENU)ID_BTN_ADVANCED, nullptr, nullptr);
+        g_hD3DDebugChk = CreateWindowW(L"BUTTON", L"", od & ~WS_VISIBLE, X, 492, W, 24, hwnd, (HMENU)ID_D3DDEBUG_CHK, nullptr, nullptr);
+        g_hVerboseChk = CreateWindowW(L"BUTTON", L"", od & ~WS_VISIBLE, X, 516, W, 24, hwnd, (HMENU)ID_VERBOSE_CHK, nullptr, nullptr);
+        g_hGfxDiagChk = CreateWindowW(L"BUTTON", L"", od & ~WS_VISIBLE, X, 540, W, 24, hwnd, (HMENU)ID_GFXDIAG_CHK, nullptr, nullptr);
 
         g_hBtnLaunch = CreateWindowW(L"BUTTON", L"", od, X, UI_H - 112, W, 56, hwnd, (HMENU)ID_BTN_LAUNCH, nullptr, nullptr);
         int bw = (W - 16) / 3;
@@ -1246,6 +1301,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         PhCreateControls(hwnd);
         KbCreateControls(hwnd);
         OnCreateControls(hwnd);
+        AcCreateControls(hwnd);
         GfxCreateControls(hwnd);
 
         EnumChildWindows(hwnd, [](HWND h, LPARAM) -> BOOL {
@@ -1312,7 +1368,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
     {
         MEASUREITEMSTRUCT *mi = (MEASUREITEMSTRUCT *)lParam;
         if (mi->CtlType == ODT_COMBOBOX) { mi->itemHeight = 24; return TRUE; }
-        if (mi->CtlType == ODT_LISTBOX) { mi->itemHeight = mi->CtlID == ID_PROF_LIST ? 34 : 48; return TRUE; }
+        if (mi->CtlType == ODT_LISTBOX) { mi->itemHeight = mi->CtlID == ID_PROF_LIST ? 34 : mi->CtlID == ID_AC_LIST ? 82 : 48; return TRUE; }
         break;
     }
 
@@ -1321,6 +1377,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         const DRAWITEMSTRUCT *di = (const DRAWITEMSTRUCT *)lParam;
         if (di->CtlType == ODT_COMBOBOX) DrawComboItem(di);
         else if (di->CtlType == ODT_LISTBOX && di->CtlID == ID_PROF_LIST) ProfDrawListItem(di);
+        else if (di->CtlType == ODT_LISTBOX && di->CtlID == ID_AC_LIST) AcDrawListItem(di);
         else if (di->CtlType == ODT_LISTBOX) PlDrawListItem(di);
         else if (di->CtlType == ODT_BUTTON) DrawOwnerButton(di);
         return TRUE;
@@ -1338,7 +1395,11 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         SetLaunchButtonState();
         g_playStartTick = GetTickCount64(); g_playProfile = g_config.playerName;
         SetTimer(hwnd, TIMER_PLAYTIME, 60000, nullptr);  // keeps the play time on the home card current
-        if (g_minimizeOn && !IsIconic(hwnd)) { g_minimizedForGame = true; ShowWindow(hwnd, SW_MINIMIZE); }
+        // Minimizing right away sends the focus to some other window, and the game then opens behind it
+        // (a black screen in full screen until Alt+Tab): wait for its window first.
+        AllowSetForegroundWindow((DWORD)lParam);
+        g_handoverPid = (DWORD)lParam; g_handoverFrom = GetTickCount64();
+        SetTimer(hwnd, TIMER_HANDOVER, 200, nullptr);
         g_discordStart = (long long)time(nullptr); g_discordShown = false; g_discordLastErr.clear();
         DiscordUpdate();
         SetTimer(hwnd, TIMER_DISCORD, 5000, nullptr);
@@ -1349,10 +1410,12 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         SetLaunchButtonState();
         if (wcsstr(GetCommandLineW(), L"-prepshaders")) { DestroyWindow(hwnd); return 0; }  // prepare only, don't start the game
         if (!g_prepLaunch) return 0;  // translation after the game closed: nothing else to do
+        SplashShow(g_config.windowMode, g_config.width, g_config.height);   // after a preparation that showed its popup
         g_hWorkerThread = CreateThread(nullptr, 0, GameSupervisorThread, &g_config, 0, nullptr);
         return 0;
 
     case WM_TIMER:
+        if (wParam == TIMER_HANDOVER) { OnHandover(hwnd); return 0; }
         if (wParam == KB_TIMER_ID) { KbOnTimer(hwnd); return 0; }
         if (wParam == TIMER_DISCORD) { DiscordUpdate(); return 0; }
         if (wParam == TIMER_PLAYTIME) { if (g_tab == 0) InvalidateRect(hwnd, nullptr, FALSE); return 0; }
@@ -1433,7 +1496,9 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
 
     case WM_GAME_EXITED:
     {
+        KillTimer(hwnd, TIMER_HANDOVER);
         g_gameRunning = false;
+        SplashClose();
         // Options > CHANGE USER in the game: it ended asking for another profile (only an existing one)
         std::wstring switchTo;
         {
@@ -1475,9 +1540,10 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             if (g_hPlSpotify) InvalidateRect(g_hPlSpotify, nullptr, TRUE);
             PlSelect(PlFindName(g_config.musicPlaylist));
             if (g_hPlEnable) InvalidateRect(g_hPlEnable, nullptr, TRUE);
-            g_config.overlayCards = GetPrivateProfileIntW(L"Overlay", L"Enabled", g_config.overlayCards, ini);
+            ReadOverlaySwitches(&g_config, ini);
             if (g_hPlShuffle) InvalidateRect(g_hPlShuffle, nullptr, TRUE);
             if (g_hPlCards) InvalidateRect(g_hPlCards, nullptr, TRUE);
+            if (g_hPlNotices) InvalidateRect(g_hPlNotices, nullptr, TRUE);
             InvalidateRect(hwnd, nullptr, FALSE);
         }
         if (g_minimizedForGame && switchTo.empty())
@@ -1538,6 +1604,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         if (PhHandleCommand(hwnd, id, code)) return 0;
         if (KbHandleCommand(hwnd, id, code)) return 0;
         if (OnHandleCommand(hwnd, id, code)) return 0;
+        if (AcHandleCommand(hwnd, id)) return 0;
         switch (id)
         {
         case ID_BTN_LAUNCH:
@@ -1546,6 +1613,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 if (g_hGameProcess) TerminateProcess(g_hGameProcess, 0);
                 return 0;
             }
+            ProfAdoptCopiedSave();   // a save folder copied in while the launcher was open
             ReadUiIntoConfig();
             SaveIni();
             if (!OnReadyToPlay(hwnd)) return 0;
@@ -1593,6 +1661,16 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         case ID_GFXDIAG_CHK: g_gfxDiagOn = !g_gfxDiagOn; InvalidateRect((HWND)lParam, nullptr, TRUE); return 0;
         case ID_SKIPINTRO_CHK: g_skipIntroOn = !g_skipIntroOn; InvalidateRect((HWND)lParam, nullptr, TRUE); return 0;
         case ID_MINIMIZE_CHK: g_minimizeOn = !g_minimizeOn; InvalidateRect((HWND)lParam, nullptr, TRUE); ReadUiIntoConfig(); SaveIni(); return 0;
+        case ID_CARDPOS_COMBO:
+        case ID_CARDLOOK_COMBO:
+            if (code == CBN_SELCHANGE)
+            {
+                const int pos = (int)SendMessageW(g_hCardPosCombo, CB_GETCURSEL, 0, 0);
+                if (pos >= 0 && pos < 4) wcscpy_s(g_config.cardCorner, 16, kCardCorners[pos]);
+                g_config.cardOpacity = SendMessageW(g_hCardLookCombo, CB_GETCURSEL, 0, 0) == 1 ? 65 : 100;
+                ReadUiIntoConfig(); SaveIni();
+            }
+            return 0;
         case ID_THEME_COMBO:
             if (code == CBN_SELCHANGE)
             {

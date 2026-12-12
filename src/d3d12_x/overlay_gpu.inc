@@ -206,7 +206,7 @@ static void Draw(ID3D12Resource *bb) {
   if (!SafeGetResourceDesc(bb, &bdsc)) return;
   overlay::g_bbW = (LONG)bdsc.Width;
   overlay::g_bbH = (LONG)bdsc.Height;
-  if ((!overlay::g_frames[0].vis && !overlay::g_frames[1].vis) || g_failed) return;
+  if ((!overlay::g_frames[0].vis && !overlay::g_frames[1].vis && !overlay::g_frames[2].vis && !overlay::g_frames[3].vis) || g_failed) return;
 
   DXGI_FORMAT fmt = bdsc.Format;
   if (fmt == DXGI_FORMAT_R8G8B8A8_TYPELESS) fmt = DXGI_FORMAT_R8G8B8A8_UNORM;

@@ -46,6 +46,27 @@ static int ExShaderType(const uint8_t *c, size_t n)
     return -1;
 }
 
+// Does the container carry the console program (a custom data block, opcode 0x35, in SHEX: gcn_dis.py
+// extract_code_from_dxbc)? Without one it cannot be translated; the game does not use those shaders.
+static bool ExHasConsoleProgram(const uint8_t *c, size_t n)
+{
+    const uint32_t parts = *(const uint32_t *)(c + 28);
+    for (uint32_t k = 0; k < parts; ++k)
+    {
+        const uint32_t o = *(const uint32_t *)(c + 32 + 4 * k);
+        if ((size_t)o + 8 > n || (memcmp(c + o, "SHEX", 4) && memcmp(c + o, "SHDR", 4))) continue;
+        const uint8_t *d = c + o + 8;
+        const size_t size = min((size_t)*(const uint32_t *)(c + o + 4), n - o - 8);
+        for (size_t i = 2; i * 4 + 4 <= size;)
+        {
+            const uint32_t t = *(const uint32_t *)(d + i * 4);
+            if ((t & 0x7FF) == 0x35) return true;
+            i += (t >> 24) & 0x7F ? (t >> 24) & 0x7F : 1;
+        }
+    }
+    return false;
+}
+
 // Writes a file once (atomically); true if it was written now.
 static bool ExWriteOnce(const wchar_t *path, const uint8_t *c, size_t n)
 {
@@ -72,6 +93,7 @@ static void ExEmit(ShaderExtractState *st, uint64_t h, int type, const uint8_t *
         std::lock_guard<std::mutex> g(st->lock);
         if (!st->seen.insert(h).second) return;
     }
+    if (!ExHasConsoleProgram(c, n)) return;
     st->found++;
     wchar_t path[MAX_PATH];
     swprintf_s(path, MAX_PATH, L"%ls\\pso_h%016llx_%ls.dxbc", st->shadersDir.c_str(), (unsigned long long)h, type == 0 ? L"ps" : type == 1 ? L"vs" : L"cs");
@@ -235,6 +257,11 @@ static int ExtractGameShaders(const wchar_t *gameDir, std::atomic<bool> *cancel,
     } while (FindNextFileW(h, &fd));
     FindClose(h);
     std::sort(packs.begin(), packs.end(), [](auto &a, auto &b) { return a.first > b.first; });  // big ones first
+    // Every shader of the game is in its start-up packs (*_init.dat: 4 of 42 packs, 240 MB of 33 GB in the final
+    // 1.80 data), so only those are read. Should they be missing or hold none, all packs are read as before.
+    std::vector<std::pair<long long, std::wstring>> init;
+    for (auto &p : packs)
+        if (StrStrIW(PathFindFileNameW(p.second.c_str()), L"_init")) init.push_back(p);
 
     st.cancel = cancel;
     st.shadersDir = std::wstring(gameDir) + L"\\shaders";
@@ -250,6 +277,13 @@ static int ExtractGameShaders(const wchar_t *gameDir, std::atomic<bool> *cancel,
     }
 
     std::atomic<size_t> next{ 0 };
+    const bool initOnly = !init.empty();
+    if (initOnly)
+    {
+        packs.swap(init);
+        st.bytesTotal = 0;
+        for (auto &p : packs) st.bytesTotal += p.first;
+    }
     auto work = [&]() {
         for (size_t i; !(cancel && *cancel) && (i = next++) < packs.size();)
             if (!ExtractPack(&st, packs[i].second.c_str()))
@@ -263,5 +297,15 @@ static int ExtractGameShaders(const wchar_t *gameDir, std::atomic<bool> *cancel,
     std::vector<std::thread> th;
     for (unsigned t = 0; t < nt; ++t) th.emplace_back(work);
     for (auto &t : th) t.join();
+    if (initOnly && !(cancel && *cancel) && (st.badFiles || (st.seen.empty())))
+    {   // not the layout expected: look through everything
+        LogPrintf(L"[Shaders] pacotes de inicialização sem shaders: lendo todos os pacotes\r\n");
+        packs.swap(init);   // the full list
+        st.bytesTotal = 0; st.bytesDone = 0; st.badFiles = 0; next = 0;
+        for (auto &p : packs) st.bytesTotal += p.first;
+        th.clear();
+        for (unsigned t = 0; t < nt; ++t) th.emplace_back(work);
+        for (auto &t : th) t.join();
+    }
     return st.written.load();
 }

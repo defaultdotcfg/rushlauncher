@@ -1,4 +1,5 @@
-// Small in-game overlay: cards that slide in over the game ("now playing", later achievements).
+// Small in-game overlay: balloons over the game, each kind with its own shape: "now playing" (a capsule with the
+// cover as a disc), achievements (a framed card) and the room's join / leave notices (a small pill).
 //
 // A separate click-through, always-on-top layered window that follows the game window's client area, drawn with
 // GDI+ (per-pixel alpha). It shows only while a card is up and the game window is in front, so the renderer is
@@ -6,10 +7,13 @@
 // uses a borderless/flip window, where it composites normally.
 //
 // onrush.ini [Overlay]:
-//   Enabled = 1/0              (env ONRUSH_OVERLAY=0 also turns it off)
+//   Music   = 1/0              the music balloon
+//   Notices = 1/0              achievements, room notices and the room strip
+//   Enabled = 1/0              default for both (env ONRUSH_OVERLAY=0 also turns them off)
 //   Corner  = BottomLeft (default) | TopLeft | TopRight | BottomRight
 //   Scale   = 50..200 (%)      size of the cards
 //   Seconds = 2..30            time a card stays (default 6)
+//   Opacity = 30..100 (%)      lower lets the game show through the cards
 #include <gdiplus.h>
 #include <shobjidl.h>
 #include <propkey.h>
@@ -28,6 +32,7 @@ struct Card {
   std::wstring artPath;                      // file whose cover art is shown (empty: a note glyph)
   std::wstring hint;                         // right-aligned small hint on the last row (e.g. which button skips)
   bool tags = false;                         // read title/artist/album from the file's tags (music cards)
+  bool music = false;                        // a "now playing" balloon; otherwise an achievement
   bool person = false;                       // without art: a person glyph (room notices), not the note
   DWORD accent = 0xFFFF7A1A;                 // ARGB bar colour
   std::shared_ptr<std::vector<uint8_t>> artMem;   // encoded image (PNG/JPG) shown instead of the file's cover
@@ -38,10 +43,12 @@ static HWND g_wnd = nullptr;
 static HANDLE g_wake = nullptr;
 static SRWLOCK g_lock = SRWLOCK_INIT;
 static std::vector<Card> g_queue;
-static bool g_enabled = true;
+static bool g_enabled = true;      // any balloon at all
+static bool g_musicOn = true, g_noticesOn = true;
 static int g_corner = 2;       // 0 TL, 1 TR, 2 BL, 3 BR
 static float g_scale = 1.0f;
 static DWORD g_holdMs = 6000;
+static int g_opacity = 100;
 // In-game mode (default): the card is drawn into the game's own back buffer right before Present
 // (overlay_gpu.inc); this thread only renders it into a bitmap and animates position/alpha.
 // InGame=0 keeps the old click-through window on top of the game.
@@ -50,8 +57,9 @@ static volatile LONG g_bbW = 0, g_bbH = 0;      // back buffer size (set by the 
 static SRWLOCK g_fLock = SRWLOCK_INIT;
 // What the Present path draws: 0 the card, 1 the room panel. Premultiplied BGRA, placed in back buffer pixels.
 struct Frame { std::vector<uint32_t> px; int w = 0, h = 0, x = 0, y = 0; LONG gen = 0; volatile LONG alpha = 255, vis = 0; };
-enum { kFrames = 2 };
+enum { kFrames = 4 };   // 0 the card, 1 the room strip, 2 the achievements screen (ach_panel.inc), 3 the pills
 static Frame g_frames[kFrames];
+static void (*g_panelDraw)() = nullptr;
 
 // The player-to-player room (lan.inc): a strip at the top of the menus. Empty head = no strip.
 struct Room {
@@ -67,7 +75,7 @@ static Room g_room;
 static volatile LONG g_roomGen = 0;
 
 static void SetRoom(const Room &r) {   // any thread; cheap when nothing changed
-  if (!g_enabled || !g_wake) return;
+  if (!g_noticesOn || !g_wake) return;
   AcquireSRWLockExclusive(&g_lock);
   const bool changed = !(g_room == r);
   if (changed) { g_room = r; InterlockedIncrement(&g_roomGen); }
@@ -81,11 +89,33 @@ static const wchar_t *Ptbr() {   // label language: Portuguese when the user's U
 
 // Public: queue a card (any thread).
 static void Push(const Card &c) {
-  if (!g_enabled || !g_wake) return;
+  if (!(c.music ? g_musicOn : g_noticesOn) || !g_wake) return;
   AcquireSRWLockExclusive(&g_lock);
   if (g_queue.size() < 8) g_queue.push_back(c);
   ReleaseSRWLockExclusive(&g_lock);
   SetEvent(g_wake);
+}
+
+// ---- pills: who joined or left the room ------------------------------------------------------------
+struct Pill { std::wstring text; ULONGLONG t0 = 0; };
+static std::vector<Pill> g_pills;      // under g_lock; newest last
+static volatile LONG g_pillGen = 0;
+
+// false when pills cannot be drawn (the caller shows its own message). "always": the answer to a button, shown even
+// with the notices off.
+static bool Toast(const std::wstring &text, bool always) {
+  if (!g_wake || !g_inGame) return false;
+  if (!g_noticesOn && !always) return true;
+  AcquireSRWLockExclusive(&g_lock);
+  Pill p;
+  p.text = text;
+  p.t0 = GetTickCount64();
+  g_pills.push_back(p);
+  if (g_pills.size() > 3) g_pills.erase(g_pills.begin());
+  InterlockedIncrement(&g_pillGen);
+  ReleaseSRWLockExclusive(&g_lock);
+  SetEvent(g_wake);
+  return true;
 }
 
 static void NowPlaying(const std::wstring &path, const std::wstring &title, const std::wstring &artist) {
@@ -95,6 +125,7 @@ static void NowPlaying(const std::wstring &path, const std::wstring &title, cons
   c.line2 = artist;
   c.artPath = path;
   c.tags = true;
+  c.music = true;
   if (g_hintSkip) c.hint = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_PORTUGUESE ? L"L3 / F8  \u2022  pr\u00F3xima" : L"L3 / F8  \u2022  next";
   { wchar_t t[MAX_PATH]; if (GetEnvironmentVariableW(L"ONRUSH_OVERLAY_TESTART", t, MAX_PATH)) c.artPath = t; }   // dev: an image stands in for the cover
   Push(c);
@@ -187,85 +218,186 @@ static void RoundRect(Gdiplus::GraphicsPath &p, float x, float y, float w, float
   p.CloseFigure();
 }
 
-// Draws the card into a w x h PARGB bitmap (cleared first).
-static void DrawCard(Gdiplus::Graphics &g, const Card &c, Gdiplus::Bitmap *art, float s, int w, int h) {
+// "Now playing": a capsule, the cover as a spinning-record disc on the left, level bars on the right.
+static void DrawMusic(Gdiplus::Graphics &g, const Card &c, Gdiplus::Bitmap *art, float s, int w, int h) {
   using namespace Gdiplus;
   g.Clear(Color(0, 0, 0, 0));
   g.SetSmoothingMode(SmoothingModeAntiAlias);
   g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
   g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
-  const float pad = 8.0f * s, rad = 10.0f * s;
   GraphicsPath bg;
-  RoundRect(bg, 0.5f, 0.5f, (float)w - 1.0f, (float)h - 1.0f, rad);
-  SolidBrush fill(Color(244, 14, 16, 22));
+  RoundRect(bg, 0.5f, 0.5f, (float)w - 1.0f, (float)h - 1.0f, ((float)h - 1.0f) / 2);
+  SolidBrush fill(Color(236, 14, 16, 22));
   g.FillPath(&fill, &bg);
-  Pen edge(Color(70, 255, 255, 255), 1.0f);
-  g.DrawPath(&edge, &bg);
-  // accent bar
-  GraphicsPath bar;
-  RoundRect(bar, 0.5f, 0.5f, 5.0f * s, (float)h - 1.0f, 2.5f * s);
-  SolidBrush acc(Color(c.accent));
-  g.FillPath(&acc, &bar);
 
-  const float artSz = (float)h - pad * 2;
-  const float ax = pad + 6.0f * s, ay = pad;
+  const float pad = 6.0f * s, d = (float)h - pad * 2, cx = pad + d / 2, cy = pad + d / 2;
+  SolidBrush vinyl(Color(255, 34, 37, 47));
+  g.FillEllipse(&vinyl, pad, pad, d, d);
   if (art) {
     GraphicsPath cl;
-    RoundRect(cl, ax, ay, artSz, artSz, 6.0f * s);
+    cl.AddEllipse(pad + 3 * s, pad + 3 * s, d - 6 * s, d - 6 * s);
     g.SetClip(&cl);
-    g.DrawImage(art, Gdiplus::RectF(ax, ay, artSz, artSz));
+    g.DrawImage(art, Gdiplus::RectF(pad + 3 * s, pad + 3 * s, d - 6 * s, d - 6 * s));
     g.ResetClip();
-  } else if (c.person) {
-    SolidBrush ph(Color(255, 40, 44, 56)), body(Color(255, 61, 220, 132));
-    GraphicsPath cl;
-    RoundRect(cl, ax, ay, artSz, artSz, 6.0f * s);
-    g.FillPath(&ph, &cl);
-    const float u = artSz / 100.0f;
-    g.FillEllipse(&body, ax + 35 * u, ay + 18 * u, 30 * u, 30 * u);
-    g.FillPie(&body, ax + 22 * u, ay + 54 * u, 56 * u, 56 * u, 180.0f, 180.0f);
-  } else {
-    SolidBrush ph(Color(255, 40, 44, 56));
-    GraphicsPath cl;
-    RoundRect(cl, ax, ay, artSz, artSz, 6.0f * s);
-    g.FillPath(&ph, &cl);
-    // an eighth note drawn with shapes (no font dependency)
-    SolidBrush nb(Color(255, 150, 156, 176));
-    const float u = artSz / 100.0f, hx = ax + 36 * u, hy = ay + 68 * u;
-    g.FillEllipse(&nb, hx - 14 * u, hy - 10 * u, 28 * u, 20 * u);
-    g.FillRectangle(&nb, hx + 9 * u, ay + 22 * u, 5 * u, 50 * u);
-    Gdiplus::PointF fl[4] = {Gdiplus::PointF(hx + 14 * u, ay + 22 * u), Gdiplus::PointF(hx + 34 * u, ay + 38 * u), Gdiplus::PointF(hx + 30 * u, ay + 56 * u), Gdiplus::PointF(hx + 14 * u, ay + 42 * u)};
-    g.FillPolygon(&nb, fl, 4);
+  }
+  Pen groove(Color(art ? 0 : 60, 255, 255, 255), 1.0f);
+  g.DrawEllipse(&groove, cx - d * 0.32f, cy - d * 0.32f, d * 0.64f, d * 0.64f);
+  Pen ring(Color(c.accent), 2.0f * s);
+  g.DrawEllipse(&ring, pad, pad, d, d);
+  SolidBrush hole(Color(255, 14, 16, 22));
+  g.FillEllipse(&hole, cx - 5 * s, cy - 5 * s, 10 * s, 10 * s);
+
+  const float bars = 22.0f * s, tx = pad + d + 12.0f * s, tw = (float)w - tx - bars - 26.0f * s;
+  SolidBrush acc(Color(c.accent));
+  static const float kLevel[4] = {0.55f, 1.0f, 0.7f, 0.4f};
+  for (int i = 0; i < 4; ++i) {
+    const float bh = 22.0f * s * kLevel[i];
+    g.FillRectangle(&acc, (float)w - 24.0f * s - bars + i * 6.0f * s, cy + 11.0f * s - bh, 3.0f * s, bh);
   }
 
-  const float tx = ax + artSz + 12.0f * s, tw = (float)w - tx - pad;
   FontFamily fam(L"Segoe UI");
-  Font fHead(&fam, 10.5f * s, FontStyleBold, UnitPixel), fTitle(&fam, 17.0f * s, FontStyleBold, UnitPixel),
-       fSub(&fam, 13.0f * s, FontStyleRegular, UnitPixel), fAlb(&fam, 12.0f * s, FontStyleItalic, UnitPixel);
-  SolidBrush bHead(Color(255, 255, 255, 255));   // label in white; the accent colour stays on the side bar
-  SolidBrush bTitle(Color(255, 255, 255, 255)), bSub(Color(255, 214, 218, 230)), bAlb(Color(255, 150, 156, 176));
+  Font fHead(&fam, 9.5f * s, FontStyleBold, UnitPixel), fTitle(&fam, 15.5f * s, FontStyleBold, UnitPixel),
+       fSub(&fam, 12.0f * s, FontStyleRegular, UnitPixel);
+  SolidBrush bTitle(Color(255, 255, 255, 255)), bSub(Color(255, 196, 202, 218));
   StringFormat sf;
   sf.SetTrimming(StringTrimmingEllipsisCharacter);
   sf.SetFormatFlags(StringFormatFlagsNoWrap);
-  float y = ay - 2.0f * s;
-  g.DrawString(c.head.c_str(), -1, &fHead, Gdiplus::RectF(tx, y, tw, 14.0f * s), &sf, &bHead);
-  y += 15.0f * s;
-  g.DrawString(c.line1.c_str(), -1, &fTitle, Gdiplus::RectF(tx, y, tw, 24.0f * s), &sf, &bTitle);
-  y += 24.0f * s;
-  if (!c.line2.empty()) { g.DrawString(c.line2.c_str(), -1, &fSub, Gdiplus::RectF(tx, y, tw, 18.0f * s), &sf, &bSub); y += 17.0f * s; }
-  float hw = 0;
-  if (!c.hint.empty()) {   // fills the empty bottom-right space: which buttons skip to the next song
-    StringFormat hf;
-    hf.SetAlignment(StringAlignmentFar);
-    hf.SetFormatFlags(StringFormatFlagsNoWrap);
-    Font fHint(&fam, 11.0f * s, FontStyleBold, UnitPixel);
-    SolidBrush bHint(Color(255, 200, 204, 216));
-    Gdiplus::RectF bound;
-    g.MeasureString(c.hint.c_str(), -1, &fHint, Gdiplus::RectF(0, 0, 1000.0f, 20.0f), &hf, &bound);
-    hw = bound.Width + 6.0f * s;
-    const float hy = (float)h - pad - 16.0f * s;
-    g.DrawString(c.hint.c_str(), -1, &fHint, Gdiplus::RectF((float)w - pad - hw, hy, hw, 16.0f * s), &hf, &bHint);
+  const std::wstring head = c.hint.empty() ? c.head : c.head + L"   \u00B7   " + c.hint;
+  float y = 10.0f * s;
+  g.DrawString(head.c_str(), -1, &fHead, Gdiplus::RectF(tx, y, tw, 14.0f * s), &sf, &acc);
+  y += 14.0f * s;
+  g.DrawString(c.line1.c_str(), -1, &fTitle, Gdiplus::RectF(tx, y, tw, 21.0f * s), &sf, &bTitle);
+  y += 21.0f * s;
+  if (!c.line2.empty()) g.DrawString(c.line2.c_str(), -1, &fSub, Gdiplus::RectF(tx, y, tw, 17.0f * s), &sf, &bSub);
+}
+
+// An achievement: a squared card framed in the trophy's colour, the icon on a tinted block.
+static void DrawAchievement(Gdiplus::Graphics &g, const Card &c, Gdiplus::Bitmap *art, float s, int w, int h) {
+  using namespace Gdiplus;
+  g.Clear(Color(0, 0, 0, 0));
+  g.SetSmoothingMode(SmoothingModeAntiAlias);
+  g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+  g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+  const Color accent(c.accent);
+  GraphicsPath bg;
+  RoundRect(bg, 1.0f, 1.0f, (float)w - 2.0f, (float)h - 2.0f, 4.0f * s);
+  SolidBrush fill(Color(246, 22, 20, 18));
+  g.FillPath(&fill, &bg);
+  SolidBrush tint(Color(64, accent.GetR(), accent.GetG(), accent.GetB()));
+  g.FillRectangle(&tint, 2.0f, 2.0f, (float)h - 2.0f, (float)h - 4.0f);
+  Pen edge(accent, 2.0f * s);
+  g.DrawPath(&edge, &bg);
+
+  const float pad = 11.0f * s, artSz = (float)h - pad * 2;
+  if (art) {
+    g.DrawImage(art, Gdiplus::RectF(pad, pad, artSz, artSz));
+  } else {   // a cup drawn with shapes
+    SolidBrush cup(accent);
+    const float u = artSz / 100.0f;
+    g.FillPie(&cup, pad + 22 * u, pad - 14 * u, 56 * u, 80 * u, 0.0f, 180.0f);
+    g.FillRectangle(&cup, pad + 44 * u, pad + 62 * u, 12 * u, 20 * u);
+    g.FillRectangle(&cup, pad + 28 * u, pad + 80 * u, 44 * u, 10 * u);
   }
-  if (!c.line3.empty()) g.DrawString(c.line3.c_str(), -1, &fAlb, Gdiplus::RectF(tx, y, tw - hw - 8.0f * s, 16.0f * s), &sf, &bAlb);
+
+  const float tx = (float)h + 12.0f * s, tw = (float)w - tx - 10.0f * s;
+  FontFamily fam(L"Segoe UI");
+  Font fHead(&fam, 11.0f * s, FontStyleBold, UnitPixel), fTitle(&fam, 19.0f * s, FontStyleBold, UnitPixel),
+       fSub(&fam, 12.5f * s, FontStyleRegular, UnitPixel);
+  SolidBrush bHead(accent), bTitle(Color(255, 255, 255, 255)), bSub(Color(255, 214, 210, 200));
+  StringFormat sf;
+  sf.SetTrimming(StringTrimmingEllipsisCharacter);
+  sf.SetFormatFlags(StringFormatFlagsNoWrap);
+  StringFormat wrap;
+  wrap.SetTrimming(StringTrimmingEllipsisWord);
+  wrap.SetFormatFlags(StringFormatFlagsLineLimit);
+  float y = 11.0f * s;
+  g.DrawString(c.head.c_str(), -1, &fHead, Gdiplus::RectF(tx, y, tw, 15.0f * s), &sf, &bHead);
+  y += 16.0f * s;
+  g.DrawString(c.line1.c_str(), -1, &fTitle, Gdiplus::RectF(tx, y, tw, 26.0f * s), &sf, &bTitle);
+  y += 27.0f * s;
+  if (!c.line2.empty()) g.DrawString(c.line2.c_str(), -1, &fSub, Gdiplus::RectF(tx, y, tw, 35.0f * s), &wrap, &bSub);
+}
+
+// The pills: bottom right, the newest at the bottom, each one fading on its own.
+static void UpdatePills() {
+  using namespace Gdiplus;
+  static LONG drawnGen = -1;
+  static int drawnAlpha[3] = {-1, -1, -1}, drawnH = 0, drawnLift = -1;
+  const int bw = (int)g_bbW, bh = (int)g_bbH;
+  if (!g_inGame || bw < 200 || bh < 120) return;
+  const ULONGLONG now = GetTickCount64();
+  const ULONGLONG kIn = 180, kHold = 3800, kOut = 400;
+  std::vector<Pill> pills;
+  LONG gen;
+  AcquireSRWLockExclusive(&g_lock);
+  while (!g_pills.empty() && now - g_pills.front().t0 >= kHold + kOut) { g_pills.erase(g_pills.begin()); InterlockedIncrement(&g_pillGen); }
+  pills = g_pills;
+  gen = g_pillGen;
+  ReleaseSRWLockExclusive(&g_lock);
+  Frame &f = g_frames[3];
+  if (pills.empty()) { f.vis = 0; drawnGen = gen; return; }
+
+  int alpha[3] = {0, 0, 0};
+  bool same = gen == drawnGen && bh == drawnH;
+  for (size_t i = 0; i < pills.size() && i < 3; ++i) {
+    const ULONGLONG age = now - pills[i].t0;
+    alpha[i] = age < kIn ? (int)(255 * age / kIn) : age > kHold ? (int)(255 - 255 * (age - kHold) / kOut) : 255;
+    if (alpha[i] < 0) alpha[i] = 0;
+    if (alpha[i] != drawnAlpha[i]) same = false;
+  }
+  // above a balloon that sits in the same corner
+  const int lift = (g_corner == 3 && g_frames[0].vis) ? g_frames[0].y : 0;
+  if (same && lift == drawnLift) { f.vis = 1; return; }
+  drawnGen = gen; drawnH = bh; drawnLift = lift;
+  for (int i = 0; i < 3; ++i) drawnAlpha[i] = alpha[i];
+
+  const float s = (float)bh / 1080.0f * g_scale * 1.15f;
+  const float ph = 32.0f * s, gap = 6.0f * s;
+  FontFamily fam(L"Segoe UI");
+  Font font(&fam, 13.5f * s, FontStyleBold, UnitPixel);
+  StringFormat sf;
+  sf.SetFormatFlags(StringFormatFlagsNoWrap);
+  sf.SetTrimming(StringTrimmingEllipsisCharacter);
+  sf.SetLineAlignment(StringAlignmentCenter);
+  float wide[3] = {0, 0, 0}, w = 0;
+  {
+    Bitmap probe(1, 1);
+    Graphics g(&probe);
+    for (size_t i = 0; i < pills.size() && i < 3; ++i) {
+      Gdiplus::RectF box;
+      g.MeasureString(pills[i].text.c_str(), -1, &font, PointF(0, 0), &box);
+      wide[i] = box.Width + 40.0f * s;
+      if (wide[i] > bw * 0.6f) wide[i] = bw * 0.6f;
+      if (wide[i] > w) w = wide[i];
+    }
+  }
+  const int iw = (int)w + 1, ih = (int)(pills.size() * (ph + gap));
+  if (iw <= 1 || ih <= 0) return;
+  std::vector<uint32_t> px((size_t)iw * ih);
+  {
+    Bitmap bmp(iw, ih, iw * 4, PixelFormat32bppPARGB, (BYTE *)px.data());
+    Graphics g(&bmp);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+    for (size_t i = 0; i < pills.size() && i < 3; ++i) {
+      const float x = (float)iw - wide[i], y = i * (ph + gap);
+      const int a = alpha[i];
+      GraphicsPath bg;
+      RoundRect(bg, x + 0.5f, y + 0.5f, wide[i] - 1.0f, ph - 1.0f, (ph - 1.0f) / 2);
+      SolidBrush fill(Color((BYTE)(a * 215 / 255), 14, 16, 22)), dot(Color((BYTE)a, 61, 220, 132)), text(Color((BYTE)a, 232, 235, 244));
+      g.FillPath(&fill, &bg);
+      g.FillEllipse(&dot, x + 13.0f * s, y + ph / 2 - 4.0f * s, 8.0f * s, 8.0f * s);
+      g.DrawString(pills[i].text.c_str(), -1, &font, Gdiplus::RectF(x + 27.0f * s, y, wide[i] - 33.0f * s, ph), &sf, &text);
+    }
+  }
+  const int bottom = lift ? lift - (int)gap : bh - (int)(bh * 0.115f);
+  AcquireSRWLockExclusive(&g_fLock);
+  f.px.swap(px);
+  f.w = iw; f.h = ih; f.x = bw - iw - (int)(bw * 0.025f); f.y = bottom - ih;
+  ++f.gen;
+  ReleaseSRWLockExclusive(&g_fLock);
+  f.alpha = 255 * g_opacity / 100;
+  f.vis = 1;
 }
 
 // ---- the room strip ------------------------------------------------------------------------------
@@ -418,8 +550,10 @@ static DWORD WINAPI Thread(void *) {
   bool dirty = true;
 
   for (;;) {
-    WaitForSingleObject(g_wake, have ? 16 : 250);
+    WaitForSingleObject(g_wake, have || g_frames[3].vis ? 16 : 250);
     UpdateRoom();
+    UpdatePills();
+    if (g_panelDraw) g_panelDraw();
     if (!have) {
       Card next;
       bool got = false;
@@ -460,7 +594,7 @@ static DWORD WINAPI Thread(void *) {
 
     const int cw = cr.right - cr.left, ch = cr.bottom - cr.top;
     const float s = (float)ch / 1080.0f * g_scale * 1.15f;
-    const int w = (int)(430 * s), h = (int)(86 * s);
+    const int w = (int)((cur.c.music ? 372 : 440) * s), h = (int)((cur.c.music ? 72 : 92) * s);
     if (!dib || dibW != w || dibH != h) {
       if (dib) DeleteObject(dib);
       BITMAPINFO bi = {};
@@ -478,7 +612,8 @@ static DWORD WINAPI Thread(void *) {
       SelectObject(mem, dib);
       Gdiplus::Bitmap bmp(w, h, w * 4, PixelFormat32bppPARGB, (BYTE *)bits);
       Gdiplus::Graphics g(&bmp);
-      DrawCard(g, cur.c, cur.art, s, w, h);
+      if (cur.c.music) DrawMusic(g, cur.c, cur.art, s, w, h);
+      else DrawAchievement(g, cur.c, cur.art, s, w, h);
       drawnScale = s;
       dirty = false;
       if (g_inGame) {
@@ -495,6 +630,7 @@ static DWORD WINAPI Thread(void *) {
     BYTE alpha = 255;
     if (age < kIn) { float t = (float)age / kIn; slide = 1.0f - (1.0f - t) * (1.0f - t); alpha = (BYTE)(255 * t); }
     else if (age > g_holdMs) { float t = (float)(age - g_holdMs) / kOut; alpha = (BYTE)(255 * (1.0f - t)); }
+    alpha = (BYTE)(alpha * g_opacity / 100);
     const bool right = g_corner == 1 || g_corner == 3, bottom = g_corner >= 2;
     const int off = (int)((1.0f - slide) * (w * 0.35f));
     int x = right ? cr.right - w - (int)margin + off : cr.left + (int)((cr.right - cr.left) * 0.06f) - off;   // aligned with the menu button prompts
@@ -522,7 +658,9 @@ static void Install() {
   wchar_t ini[MAX_PATH] = {};
   bool haveIni = GetEnvironmentVariableW(L"ONRUSH_INI", ini, MAX_PATH) > 0;
   if (haveIni) {
-    g_enabled = GetPrivateProfileIntW(L"Overlay", L"Enabled", 1, ini) != 0;
+    const int both = GetPrivateProfileIntW(L"Overlay", L"Enabled", 1, ini);
+    g_musicOn = GetPrivateProfileIntW(L"Overlay", L"Music", both, ini) != 0;
+    g_noticesOn = GetPrivateProfileIntW(L"Overlay", L"Notices", both, ini) != 0;
     wchar_t cn[16] = {};
     GetPrivateProfileStringW(L"Overlay", L"Corner", L"BottomLeft", cn, 16, ini);
     g_corner = !_wcsicmp(cn, L"TopLeft") ? 0 : !_wcsicmp(cn, L"BottomLeft") ? 2 : !_wcsicmp(cn, L"BottomRight") ? 3 : !_wcsicmp(cn, L"TopRight") ? 1 : 2;
@@ -531,10 +669,13 @@ static void Install() {
     int sec = (int)GetPrivateProfileIntW(L"Overlay", L"Seconds", 6, ini);
     g_holdMs = (DWORD)(sec < 2 ? 2 : sec > 30 ? 30 : sec) * 1000;
     g_inGame = GetPrivateProfileIntW(L"Overlay", L"InGame", 1, ini) != 0;
+    const int op = (int)GetPrivateProfileIntW(L"Overlay", L"Opacity", 100, ini);
+    g_opacity = op < 30 ? 30 : op > 100 ? 100 : op;
   }
   wchar_t e[8] = {};
-  if (GetEnvironmentVariableW(L"ONRUSH_OVERLAY", e, 8) && e[0] == L'0') g_enabled = false;
-  if (!g_enabled) { log_line("[overlay] off\r\n"); return; }
+  if (GetEnvironmentVariableW(L"ONRUSH_OVERLAY", e, 8) && e[0] == L'0') g_musicOn = g_noticesOn = false;
+  g_enabled = g_musicOn || g_noticesOn;
+  log_line("[overlay] music balloon %s, notices %s\r\n", g_musicOn ? "on" : "off", g_noticesOn ? "on" : "off");
   g_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   HANDLE h = CreateThread(nullptr, 0, Thread, nullptr, 0, nullptr);
   if (h) CloseHandle(h);

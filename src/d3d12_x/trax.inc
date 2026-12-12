@@ -134,6 +134,7 @@ static uint64_t HookOpen(void *a, uint32_t id, void *c, void *d, void *e, void *
           card.head = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_PORTUGUESE ? L"TOCANDO AGORA" : L"NOW PLAYING";
           card.line1 = s.title;
           card.line2 = s.artist;
+          card.music = true;
           overlay::Push(card);
         }
       }
@@ -150,7 +151,7 @@ static DWORD WINAPI LoadThread(void *) {
     Sleep(40000);
     const Song &s = g_songs.begin()->second;
     overlay::Card card;
-    card.head = L"TOCANDO AGORA"; card.line1 = s.title; card.line2 = s.artist;
+    card.head = L"TOCANDO AGORA"; card.line1 = s.title; card.line2 = s.artist; card.music = true;
     overlay::g_hintSkip = true; overlay::NowPlaying(L"", s.title, s.artist);   // dev: also preview the playlist card with the skip hint
   }
   return 0;

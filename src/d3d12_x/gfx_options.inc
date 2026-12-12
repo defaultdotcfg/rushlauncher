@@ -212,6 +212,11 @@ static const Text kTexts[] = {
                           "Głosy w grze zmienią się przy następnym uruchomieniu ONRUSH."}},
   // main menu QUIT (main_menu.inc)
   {"ID_RL_QUIT", {"QUIT", "SAIR", "QUITTER", "SALIR", "BEENDEN", "ESCI", "WYJDŹ"}},
+  {"ID_RL_ACH", {"ACHIEVEMENTS", "CONQUISTAS", "SUCCÈS", "LOGROS", "ERFOLGE", "OBIETTIVI", "OSIĄGNIĘCIA"}},
+  {"ID_RL_ACH_DESC", {"Your achievements and how far each one is.", "Suas conquistas e o progresso de cada uma.",
+                      "Vos succès et leur progression.", "Tus logros y el progreso de cada uno.",
+                      "Deine Erfolge und ihr Fortschritt.", "I tuoi obiettivi e i loro progressi.",
+                      "Twoje osiągnięcia i ich postęp."}},
   {"ID_RL_QUIT_TITLE", {"QUIT GAME", "SAIR DO JOGO", "QUITTER LE JEU", "SALIR DEL JUEGO", "SPIEL BEENDEN",
                         "ESCI DAL GIOCO", "WYJDŹ Z GRY"}},
   {"ID_RL_QUIT_DESC", {"Close the game and return to the desktop.", "Fechar o jogo e voltar para a área de trabalho.",
@@ -259,9 +264,9 @@ static const Text kTexts[] = {
                       "Course en cours ; vous entrerez à la fin", "Carrera en curso; entrarás cuando termine",
                       "Rennen läuft; Beitritt, sobald es endet", "Gara in corso; entrerai alla fine",
                       "Trwa wyścig; dołączysz po jego zakończeniu"}},
-  {"ID_RL_LAN_SEARCH", {"Room not found yet: %s", "Sala ainda não encontrada: %s", "Salle pas encore trouvée : %s",
-                        "Sala aún no encontrada: %s", "Raum noch nicht gefunden: %s", "Stanza non ancora trovata: %s",
-                        "Nie znaleziono jeszcze pokoju: %s"}},
+  {"ID_RL_LAN_SEARCH", {"Room not found yet. Check the address.", "Sala ainda não encontrada. Confira o endereço.", "Salle pas encore trouvée. Vérifiez l'adresse.",
+                        "Sala aún no encontrada. Revisa la dirección.", "Raum noch nicht gefunden. Adresse prüfen.", "Stanza non ancora trovata. Controlla l'indirizzo.",
+                        "Nie znaleziono jeszcze pokoju. Sprawdź adres."}},
   {"ID_RL_ROOM_TITLE", {"ROOM", "SALA", "SALLE", "SALA", "RAUM", "STANZA", "POKÓJ"}},
   {"ID_RL_ROOM_PLAYERS", {"Players", "Jogadores", "Joueurs", "Jugadores", "Spieler", "Giocatori", "Gracze"}},
   {"ID_RL_LAN_TEAM1", {"%s is on Team 1", "%s está na Equipe 1", "%s est dans l'équipe 1", "%s está en el Equipo 1",
@@ -289,16 +294,24 @@ static const Text kTexts[] = {
   {"ID_RL_LANG_DE", {"DEUTSCH", "DEUTSCH", "DEUTSCH", "DEUTSCH", "DEUTSCH", "DEUTSCH", "DEUTSCH"}},
   {"ID_RL_LANG_IT", {"ITALIANO", "ITALIANO", "ITALIANO", "ITALIANO", "ITALIANO", "ITALIANO", "ITALIANO"}},
   {"ID_RL_LANG_PL", {"POLSKI", "POLSKI", "POLSKI", "POLSKI", "POLSKI", "POLSKI", "POLSKI"}},
-  // the Play screen's Online card (online_card.inc)
+  // the rooms menu on the Play screen's Quick play card (online_card.inc)
   {"ID_RL_ONLINE_TITLE", {"ONLINE", "ONLINE", "EN LIGNE", "EN LÍNEA", "ONLINE", "ONLINE", "ONLINE"}},
-  {"ID_RL_ONLINE_DESC", {"Play with friends in your room, PC to PC.", "Jogue com os amigos da sua sala, de um PC para o outro.",
-                         "Jouez avec les amis de votre salle, de PC à PC.", "Juega con los amigos de tu sala, de un PC a otro.",
-                         "Spiele mit den Freunden in deinem Raum, von PC zu PC.", "Gioca con gli amici della tua stanza, da PC a PC.",
-                         "Graj ze znajomymi w swoim pokoju, z PC na PC."}},
-  {"ID_RL_ONLINE_GUEST", {"In this mode you join a friend's room. The host starts the match.", "Neste modo você entra na sala de um amigo. Quem começa a partida é o anfitrião.",
-                          "Dans ce mode, vous rejoignez la salle d'un ami. C'est l'hôte qui lance la partie.", "En este modo entras en la sala de un amigo. El anfitrión empieza la partida.",
-                          "In diesem Modus trittst du dem Raum eines Freundes bei. Der Host startet das Match.", "In questa modalità entri nella stanza di un amico. La partita la avvia l'host.",
-                          "W tym trybie dołączasz do pokoju znajomego. Mecz rozpoczyna gospodarz."}},
+  {"ID_RL_QUICK_DESC", {"Create a room or join a friend on your network.", "Crie uma sala ou entre na de um amigo da sua rede.", "Créez une salle ou rejoignez un ami de votre réseau.", "Crea una sala o entra en la de un amigo de tu red.", "Erstelle einen Raum oder tritt einem Freund in deinem Netzwerk bei.", "Crea una stanza o entra in quella di un amico della tua rete.", "Utwórz pokój lub dołącz do znajomego w swojej sieci."}},
+  {"ID_RL_QUICK_NONE", {"No room on your network. Over the internet: copy the host's IP and come back.", "Nenhuma sala na sua rede. Pela internet: copie o IP do anfitrião e volte aqui.", "Aucune salle sur votre réseau. Par Internet : copiez l'IP de l'hôte et revenez.", "Ninguna sala en tu red. Por internet: copia la IP del anfitrión y vuelve.", "Kein Raum im Netzwerk. Übers Internet: IP des Hosts kopieren und zurückkommen.", "Nessuna stanza nella tua rete. Via Internet: copia l'IP dell'host e torna qui.", "Brak pokoi w sieci. Przez internet: skopiuj IP gospodarza i wróć."}},
+  {"ID_RL_QUICK_PASTE", {"Join by the copied IP", "Entrar pelo IP copiado", "Rejoindre par l'IP copiée", "Entrar con la IP copiada", "Mit kopierter IP beitreten", "Entra con l'IP copiato", "Dołącz przez skopiowane IP"}},
+  {"ID_RL_QUICK_FOUND", {"Rooms on your network: %s", "Salas na sua rede: %s", "Salles sur votre réseau : %s", "Salas en tu red: %s", "Räume in deinem Netzwerk: %s", "Stanze nella tua rete: %s", "Pokoje w twojej sieci: %s"}},
+  {"ID_RL_QUICK_JOIN", {"Join %s", "Entrar: %s", "Rejoindre %s", "Entrar: %s", "%s beitreten", "Entra: %s", "Dołącz: %s"}},
+  {"ID_RL_QUICK_RACING", {"racing", "em corrida", "en course", "en carrera", "im Rennen", "in gara", "w wyścigu"}},
+  {"ID_RL_QUICK_CREATE", {"Create room", "Criar sala", "Créer une salle", "Crear sala", "Raum erstellen", "Crea stanza", "Utwórz pokój"}},
+  {"ID_RL_QUICK_REFRESH", {"Search again", "Procurar de novo", "Chercher à nouveau", "Buscar de nuevo", "Erneut suchen", "Cerca di nuovo", "Szukaj ponownie"}},
+  {"ID_RL_QUICK_IN", {"You are in %s's room. The host starts the match.", "Você está na sala de %s. Quem começa a partida é o anfitrião.", "Vous êtes dans la salle de %s. C'est l'hôte qui lance la partie.", "Estás en la sala de %s. El anfitrión empieza la partida.", "Du bist im Raum von %s. Der Host startet das Match.", "Sei nella stanza di %s. La partita la avvia l'host.", "Jesteś w pokoju gracza %s. Mecz rozpoczyna gospodarz."}},
+  {"ID_RL_QUICK_LEAVE", {"Leave room", "Sair da sala", "Quitter la salle", "Salir de la sala", "Raum verlassen", "Lascia la stanza", "Opuść pokój"}},
+  {"ID_RL_QUICK_HOSTING", {"Your room is open. Over the internet, UDP port 1337 must be open on your router.", "Sua sala está aberta. Pela internet, a porta UDP 1337 precisa estar aberta no roteador.", "Votre salle est ouverte. Par Internet, le port UDP 1337 doit être ouvert sur le routeur.", "Tu sala está abierta. Por internet, el puerto UDP 1337 debe estar abierto en el router.", "Dein Raum ist offen. Übers Internet muss UDP-Port 1337 am Router offen sein.", "La tua stanza è aperta. Via Internet, la porta UDP 1337 del router deve essere aperta.", "Twój pokój jest otwarty. Przez internet port UDP 1337 na routerze musi być otwarty."}},
+  {"ID_RL_QUICK_COPY", {"Copy my IP", "Copiar meu IP", "Copier mon IP", "Copiar mi IP", "Meine IP kopieren", "Copia il mio IP", "Kopiuj moje IP"}},
+  {"ID_RL_LAN_COPIED", {"IP copied. Send it to your friends.", "IP copiado. Envie aos amigos.", "IP copiée. Envoyez-la à vos amis.", "IP copiada. Envíala a tus amigos.", "IP kopiert. Schick sie deinen Freunden.", "IP copiato. Invialo agli amici.", "IP skopiowane. Wyślij je znajomym."}},
+  {"ID_RL_LAN_NOIP", {"Could not find your public IP.", "Não foi possível descobrir seu IP público.", "IP publique introuvable.", "No se pudo averiguar tu IP pública.", "Öffentliche IP nicht gefunden.", "Impossibile trovare il tuo IP pubblico.", "Nie udało się ustalić publicznego IP."}},
+  {"ID_RL_QUICK_SETUP", {"Set up the match", "Configurar a partida", "Préparer la partie", "Configurar la partida", "Match einrichten", "Imposta la partita", "Ustaw mecz"}},
+  {"ID_RL_QUICK_CLOSE", {"Close room", "Fechar a sala", "Fermer la salle", "Cerrar la sala", "Raum schließen", "Chiudi la stanza", "Zamknij pokój"}},
   // playlist (music.inc)
   {"ID_RL_PLAYLIST", {"PLAYLIST", "PLAYLIST", "PLAYLIST", "PLAYLIST", "PLAYLIST", "PLAYLIST", "PLAYLISTA"}},
   {"ID_RL_PL_MUSIC", {"MUSIC", "MÚSICA", "MUSIQUE", "MÚSICA", "MUSIK", "MUSICA", "MUZYKA"}},
@@ -322,11 +335,11 @@ static const char *const kFpsLabels[] = {"30 FPS", "60 FPS", "90 FPS", "120 FPS"
 typedef const char *(*PFN_Localise)(const char *key);
 static PFN_Localise g_trueLocalise = nullptr;
 
-static bool g_onlineCard = false;    // online_card.inc replaced the Ranked card
-static bool g_onlineEntry = false;   // the Custom game page was opened through it
+static bool g_onlineCard = false;    // online_card.inc took over the Quick play card
+static bool g_onlineEntry = false;   // the Custom game page was opened to set up the room
 
 static const char *HookLocalise(const char *key) {
-  if (g_onlineCard && key && (strcmp(key, "ID_RANKED") == 0 || (g_onlineEntry && strcmp(key, "ID_CUSTOM_GAME") == 0)))
+  if (g_onlineCard && g_onlineEntry && key && strcmp(key, "ID_CUSTOM_GAME") == 0)
     key = "ID_RL_ONLINE_TITLE";
   if (key && key[0] == 'I' && strncmp(key, "ID_RL_", 6) == 0) {
     if (strncmp(key + 6, "UPS_", 4) == 0) {

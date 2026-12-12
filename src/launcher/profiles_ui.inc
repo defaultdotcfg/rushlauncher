@@ -22,14 +22,15 @@
 #define ID_PROF_UNLOCKALL 1077
 #define ID_PROF_LIVERIES 1078
 #define ID_PROF_ECONOMY  1079
+#define ID_PROF_SHORT    1089
 
 static HWND g_hProfList = nullptr, g_hProfName = nullptr, g_hProfSelect = nullptr, g_hProfNew = nullptr,
             g_hProfRename = nullptr, g_hProfDelete = nullptr, g_hProfUnlock = nullptr,
-            g_hProfUnlockAll = nullptr, g_hProfLiveries = nullptr, g_hProfEconomy = nullptr;
+            g_hProfUnlockAll = nullptr, g_hProfLiveries = nullptr, g_hProfEconomy = nullptr, g_hProfShort = nullptr;
 static std::vector<std::wstring> g_profNames;
 
 enum ProfStr {
-    R_TITLE, R_HINT, R_NAME, R_SELECT, R_NEW, R_RENAME, R_DELETE, R_UNLOCK, R_UNLOCKALL, R_LIVERIES, R_ECONOMY, R_UNLOCK_HINT, R_CURRENT,
+    R_TITLE, R_HINT, R_NAME, R_SELECT, R_NEW, R_RENAME, R_DELETE, R_UNLOCK, R_UNLOCKALL, R_LIVERIES, R_ECONOMY, R_SHORT, R_UNLOCK_HINT, R_CURRENT,
     R_EXISTS, R_EMPTY, R_CONFIRM_DEL, R_RUNNING, R_FAIL, R_PICK, R_COUNT
 };
 static const wchar_t *kProfStr[R_COUNT][3] = {
@@ -47,6 +48,8 @@ static const wchar_t *kProfStr[R_COUNT][3] = {
     { L"Pinturas exclusivas de console (PS4 e Xbox)", L"Console exclusive liveries (PS4 and Xbox)",
       L"Pinturas exclusivas de consola (PS4 y Xbox)" },
     { L"Economia offline (experimental)", L"Offline economy (experimental)", L"Economía offline (experimental)" },
+    { L"Desafios em 1/10 e ranqueado (experimental)", L"Challenges at 1/10 and ranked (experimental)",
+      L"Desafíos a 1/10 y clasificatorias (experimental)" },
     { L"Vale só para o perfil selecionado. Ligar a economia offline desliga os desbloqueios (ela os substitui). Isso não afeta saves de versões anteriores; itens ganhos na economia ficam no perfil. Pinturas de console (Xbox e PlayStation) sempre liberadas.",
       L"Applies only to the selected profile. Turning the offline economy on turns the unlocks off (it replaces them). This does not affect saves from earlier versions; items won in the economy stay in the profile. Console liveries (Xbox and PlayStation) are always unlocked.",
       L"Solo para el perfil seleccionado. Activar la economía offline desactiva los desbloqueos (los reemplaza). No afecta a partidas de versiones anteriores; los objetos ganados en la economía siguen en el perfil. Pinturas de consola (Xbox y PlayStation) siempre desbloqueadas." },
@@ -124,10 +127,12 @@ static bool ProfUnlocked(const std::wstring &name) { return ProfFlag(L"Cosmetics
 static bool ProfAllUnlocked(const std::wstring &name) { return ProfFlag(L"AllUnlocked", name); }
 static bool ProfConsoleLiveries(const std::wstring &name) { return ProfFlag(L"ConsoleLiveries", name); }
 static bool ProfOfflineEconomy(const std::wstring &name) { return ProfFlag(L"OfflineEconomy", name); }
+// only with the offline economy (the challenges are answered by its local server)
+static bool ProfShortChallenges(const std::wstring &name) { return ProfOfflineEconomy(name) && ProfFlag(L"ShortChallenges", name); }
 // the switches of a renamed / deleted profile
 static void ProfMoveFlags(const std::wstring &from, const std::wstring &to)
 {
-    for (const wchar_t *sec : { L"CosmeticsUnlocked", L"AllUnlocked", L"ConsoleLiveries", L"OfflineEconomy" })
+    for (const wchar_t *sec : { L"CosmeticsUnlocked", L"AllUnlocked", L"ConsoleLiveries", L"OfflineEconomy", L"ShortChallenges" })
     {
         bool on = ProfFlag(sec, from);
         ProfSetFlag(sec, from, false);
@@ -201,6 +206,7 @@ static void ProfRefresh(const std::wstring &keep)
     InvalidateRect(g_hProfUnlock, nullptr, TRUE);
     InvalidateRect(g_hProfUnlockAll, nullptr, TRUE);
     InvalidateRect(g_hProfEconomy, nullptr, TRUE);
+    InvalidateRect(g_hProfShort, nullptr, TRUE);
 }
 
 static void ProfUse(const std::wstring &name)
@@ -209,6 +215,52 @@ static void ProfUse(const std::wstring &name)
     if (g_hPlayerEdit) SetWindowTextW(g_hPlayerEdit, name.c_str());  // ReadUiIntoConfig reads the name from there
     SaveIni();
     LogPrintf(L"[Perfis] perfil em uso: %ls\r\n", name.c_str());
+}
+
+// ---- a save folder copied from another install -------------------------------------------------------------------
+// The save folder brings the profiles but not onrush.ini, which says which one is in use and its switches.
+
+// When the profile's game save was last written; 0 = it has none.
+static ULONGLONG ProfSaveTime(const std::wstring &name)
+{
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((ProfSaveRoot() + L"\\" + ProfEncode(name) + L"\\ONRUSH\\*.prf").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    FindClose(h);
+    return ((ULONGLONG)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
+}
+
+// A profile never played here that has an economy file was played with the offline economy: turn it back on, or
+// its level, Scrap and crates do not show.
+static void ProfRestoreEconomy(const std::wstring &name)
+{
+    const std::wstring file = ProfSaveRoot() + L"\\" + ProfEncode(name) + L"\\gslocal_state.txt";
+    if (ProfPlaySeconds(name) || ProfOfflineEconomy(name) || GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+    ProfSetFlag(L"OfflineEconomy", name, true);
+    ProfSetFlag(L"CosmeticsUnlocked", name, false);
+    ProfSetFlag(L"AllUnlocked", name, false);
+    LogPrintf(L"[Perfis] %ls: economia offline ligada (o save copiado usava)\r\n", name.c_str());
+}
+
+// Still on the untouched default profile while other saves are there: use the one played last.
+static void ProfAdoptCopiedSave()
+{
+    if (g_gameRunning || _wcsicmp(g_config.playerName, L"Player 1") || ProfSaveTime(L"Player 1") || ProfPlaySeconds(L"Player 1")) return;
+    std::wstring best; ULONGLONG when = 0;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((ProfSaveRoot() + L"\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do
+    {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == L'.' || fd.cFileName[0] == L'_') continue;
+        const std::wstring name = ProfDecode(fd.cFileName);
+        const ULONGLONG t = ProfSaveTime(name);
+        if (t > when) { when = t; best = name; }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    if (best.empty() || best.size() > 31) return;
+    ProfRestoreEconomy(best);
+    ProfUse(best);
 }
 
 static bool ProfGameRunning(HWND hwnd)
@@ -238,6 +290,7 @@ static void ProfCommand(HWND hwnd, int id)
     case ID_PROF_SELECT:
         if (row < 0) { MessageBoxW(hwnd, RT(R_PICK), L"ONRUSH", MB_ICONINFORMATION); return; }
         if (ProfGameRunning(hwnd)) return;
+        ProfRestoreEconomy(g_profNames[row]);
         ProfUse(g_profNames[row]);
         ProfRefresh(g_profNames[row]);
         return;
@@ -303,8 +356,23 @@ static void ProfCommand(HWND hwnd, int id)
     case ID_PROF_UNLOCKALL:
     case ID_PROF_LIVERIES:
     case ID_PROF_ECONOMY:
+    case ID_PROF_SHORT:
     {
         if (row < 0) { MessageBoxW(hwnd, RT(R_PICK), L"ONRUSH", MB_ICONINFORMATION); return; }
+        if (id == ID_PROF_SHORT)
+        {
+            const bool on = !ProfShortChallenges(g_profNames[row]);
+            ProfSetFlag(L"ShortChallenges", g_profNames[row], on);
+            if (on)   // needs the offline economy, which replaces the unlocks
+            {
+                ProfSetFlag(L"OfflineEconomy", g_profNames[row], true);
+                ProfSetFlag(L"CosmeticsUnlocked", g_profNames[row], false);
+                ProfSetFlag(L"AllUnlocked", g_profNames[row], false);
+            }
+            LogPrintf(L"[Perfis] %ls: desafios reduzidos para %ls\r\n", on ? L"ligado" : L"desligado", g_profNames[row].c_str());
+            ProfRefresh(g_profNames[row]);
+            return;
+        }
         // the offline economy replaces the unlocks: they cannot be turned on while it is on
         if ((id == ID_PROF_UNLOCK || id == ID_PROF_UNLOCKALL) && ProfOfflineEconomy(g_profNames[row])) return;
         const wchar_t *sec = id == ID_PROF_UNLOCK ? L"CosmeticsUnlocked" : id == ID_PROF_UNLOCKALL ? L"AllUnlocked" :
@@ -332,6 +400,7 @@ static bool ProfUnlockSwitchOn(int id)
     if (row < 0) return false;
     if (id == ID_PROF_LIVERIES) return ProfConsoleLiveries(g_profNames[row]);
     if (id == ID_PROF_ECONOMY) return ProfOfflineEconomy(g_profNames[row]);
+    if (id == ID_PROF_SHORT) return ProfShortChallenges(g_profNames[row]);
     return id == ID_PROF_UNLOCK ? ProfUnlocked(g_profNames[row]) : ProfAllUnlocked(g_profNames[row]);
 }
 
@@ -378,6 +447,8 @@ static void ProfCreateControls(HWND hwnd)
     g_hProfUnlockAll = CreateWindowW(L"BUTTON", L"", od, X, 452, W, 24, hwnd, (HMENU)ID_PROF_UNLOCKALL, nullptr, nullptr);
     g_hProfLiveries = CreateWindowW(L"BUTTON", L"", od, X, 484, W, 24, hwnd, (HMENU)ID_PROF_LIVERIES, nullptr, nullptr);
     g_hProfEconomy = CreateWindowW(L"BUTTON", L"", od, X, 484, W, 24, hwnd, (HMENU)ID_PROF_ECONOMY, nullptr, nullptr);
+    g_hProfShort = CreateWindowW(L"BUTTON", L"", od, X, 516, W, 24, hwnd, (HMENU)ID_PROF_SHORT, nullptr, nullptr);
+    ProfAdoptCopiedSave();
     ProfRefresh(L"");
 }
 
@@ -391,13 +462,14 @@ static void ProfApplyLanguage()
     SetWindowTextW(g_hProfUnlockAll, RT(R_UNLOCKALL));
     SetWindowTextW(g_hProfLiveries, RT(R_LIVERIES));
     SetWindowTextW(g_hProfEconomy, RT(R_ECONOMY));
+    SetWindowTextW(g_hProfShort, RT(R_SHORT));
     ProfRefresh(ProfSelectedRow() >= 0 ? g_profNames[ProfSelectedRow()] : L"");
 }
 
 static void ProfUpdateVisibility(HWND hwnd)
 {
     int s = g_tab == 3 ? SW_SHOW : SW_HIDE;
-    HWND c[] = { g_hProfList, g_hProfName, g_hProfSelect, g_hProfNew, g_hProfRename, g_hProfDelete, g_hProfUnlock, g_hProfUnlockAll, g_hProfEconomy };   // console liveries are always on: no switch
+    HWND c[] = { g_hProfList, g_hProfName, g_hProfSelect, g_hProfNew, g_hProfRename, g_hProfDelete, g_hProfUnlock, g_hProfUnlockAll, g_hProfEconomy, g_hProfShort };   // console liveries are always on: no switch
     for (HWND h : c) if (h) ShowWindow(h, s);
     if (g_tab == 3) ProfRefresh(ProfSelectedRow() >= 0 ? g_profNames[ProfSelectedRow()] : L"");
 }
@@ -415,7 +487,7 @@ static void ProfDrawPanel(HDC hdc)
     RECT box = { X, 326, X + W, 358 };
     FillRound(hdc, box, 8, COLOR_BG_INPUT, COLOR_BORDER);
     SetTextColor(hdc, COLOR_TEXT_MUTED);
-    RECT uh = { X, 514, X + W, 640 };
+    RECT uh = { X, 548, X + W, 660 };
     DrawTextW(hdc, RT(R_UNLOCK_HINT), -1, &uh, DT_LEFT | DT_WORDBREAK);
 }
 
@@ -433,11 +505,12 @@ static bool ProfHandleCommand(HWND hwnd, int id, int code)
             InvalidateRect(g_hProfUnlockAll, nullptr, TRUE);
             InvalidateRect(g_hProfLiveries, nullptr, TRUE);
             InvalidateRect(g_hProfEconomy, nullptr, TRUE);
+            InvalidateRect(g_hProfShort, nullptr, TRUE);
         }
         else if (code == LBN_DBLCLK) ProfCommand(hwnd, ID_PROF_SELECT);
         return true;
     case ID_PROF_NAME: return true;
-    case ID_PROF_SELECT: case ID_PROF_NEW: case ID_PROF_RENAME: case ID_PROF_DELETE: case ID_PROF_UNLOCK: case ID_PROF_UNLOCKALL: case ID_PROF_LIVERIES: case ID_PROF_ECONOMY:
+    case ID_PROF_SELECT: case ID_PROF_NEW: case ID_PROF_RENAME: case ID_PROF_DELETE: case ID_PROF_UNLOCK: case ID_PROF_UNLOCKALL: case ID_PROF_LIVERIES: case ID_PROF_ECONOMY: case ID_PROF_SHORT:
         ProfCommand(hwnd, id);
         return true;
     }

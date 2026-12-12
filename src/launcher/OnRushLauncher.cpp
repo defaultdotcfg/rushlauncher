@@ -134,12 +134,14 @@ struct LauncherConfig
     int musicEnabled;       // play the player's own playlist in game instead of the game music
     int musicShuffle;
     int musicSpotify;       // the Spotify desktop app in place of the game music ([Music] Spotify, spotify.inc)
-    int overlayCards;   // [Overlay] Enabled: achievement / now-playing cards on screen
+    int overlayCards;   // [Overlay] Music: the now-playing balloon
+    int overlayNotices; // [Overlay] Notices: achievements and online room notices
+    wchar_t cardCorner[16];   // [Overlay] Corner: where those cards appear
+    int cardOpacity;          // [Overlay] Opacity: 100 solid, lower lets the game show through
     wchar_t musicPlaylist[64]; // playlist name (file <launcher dir>\playlists\<name>.m3u8)
     int minimizeOnPlay;     // minimize the launcher when the game starts (restored when it closes)
     wchar_t theme[8];       // launcher colours: dark or light
-    int onlineMode;         // Online tab: 0 off, 1 create a room, 2 join the room at onlineAddr
-    wchar_t onlineAddr[96]; // ip or name, optional :port
+    int onlineOn;           // Online tab: the game starts in its online mode (-langame)
     int onlineUpnp;         // creating a room: open its port on the router (upnp.inc)
 };
 
@@ -244,10 +246,12 @@ static void SetDefaultConfig(LauncherConfig *cfg)
     cfg->musicShuffle = 0;
     cfg->musicSpotify = 0;
     cfg->overlayCards = 1;
+    cfg->overlayNotices = 1;
+    wcscpy_s(cfg->cardCorner, 16, L"BottomLeft");
+    cfg->cardOpacity = 100;
     cfg->musicPlaylist[0] = L'\0';
     cfg->minimizeOnPlay = 1;
-    cfg->onlineMode = 0;
-    cfg->onlineAddr[0] = L'\0';
+    cfg->onlineOn = 0;
     cfg->onlineUpnp = 0;
     wcscpy_s(cfg->theme, 8, L"dark");
 }
@@ -279,6 +283,14 @@ static void LoadGfxDetails(const wchar_t *iniPath, LauncherConfig *cfg)
         else if (!levels) v = -1;
         cfg->gfxDetail[d] = v >= 0 && v < kGfxDetailCount[d] ? v : GfxPresetLevel(d, cfg->gfxPreset, cfg->height);
     }
+}
+
+// The music balloon and the notices have their own switches; an older ini has one, Enabled, for both.
+static void ReadOverlaySwitches(LauncherConfig* cfg, const wchar_t* iniPath)
+{
+    const int both = GetPrivateProfileIntW(L"Overlay", L"Enabled", -1, iniPath);
+    cfg->overlayCards = GetPrivateProfileIntW(L"Overlay", L"Music", both >= 0 ? both : cfg->overlayCards, iniPath);
+    cfg->overlayNotices = GetPrivateProfileIntW(L"Overlay", L"Notices", both >= 0 ? both : cfg->overlayNotices, iniPath);
 }
 
 static void LoadConfigFile(const wchar_t *iniPath, LauncherConfig *cfg)
@@ -315,11 +327,13 @@ static void LoadConfigFile(const wchar_t *iniPath, LauncherConfig *cfg)
     cfg->musicEnabled = GetPrivateProfileIntW(L"Music", L"Enabled", cfg->musicEnabled, iniPath);
     cfg->musicShuffle = GetPrivateProfileIntW(L"Music", L"Shuffle", cfg->musicShuffle, iniPath);
     cfg->musicSpotify = GetPrivateProfileIntW(L"Music", L"Spotify", cfg->musicSpotify, iniPath);
-    cfg->overlayCards = GetPrivateProfileIntW(L"Overlay", L"Enabled", cfg->overlayCards, iniPath);
+    ReadOverlaySwitches(cfg, iniPath);
+    GetPrivateProfileStringW(L"Overlay", L"Corner", cfg->cardCorner, cfg->cardCorner, 16, iniPath);
+    cfg->cardOpacity = GetPrivateProfileIntW(L"Overlay", L"Opacity", cfg->cardOpacity, iniPath);
     GetPrivateProfileStringW(L"Music", L"Playlist", cfg->musicPlaylist, cfg->musicPlaylist, 64, iniPath);
-    cfg->onlineMode = GetPrivateProfileIntW(L"Online", L"Mode", cfg->onlineMode, iniPath);
-    if (cfg->onlineMode < 0 || cfg->onlineMode > 2) cfg->onlineMode = 0;
-    GetPrivateProfileStringW(L"Online", L"Address", cfg->onlineAddr, cfg->onlineAddr, _countof(cfg->onlineAddr), iniPath);
+    const int oldMode = GetPrivateProfileIntW(L"Online", L"Mode", 0, iniPath);   // 0.4.2: 0 off, 1 create, 2 join
+    const int on = GetPrivateProfileIntW(L"Online", L"Enabled", -1, iniPath);
+    cfg->onlineOn = on >= 0 ? on != 0 : oldMode == 1 || oldMode == 2;
     cfg->onlineUpnp = GetPrivateProfileIntW(L"Online", L"OpenPort", cfg->onlineUpnp, iniPath) != 0;
     cfg->minimizeOnPlay = GetPrivateProfileIntW(L"Launcher", L"MinimizeOnPlay", cfg->minimizeOnPlay, iniPath);
     // ini written before "Minimizar o launcher ao jogar" became on by default (v0.2.0): turn it on once
@@ -386,12 +400,19 @@ static void SaveConfigFile(const wchar_t *iniPath, const LauncherConfig *cfg)
     swprintf_s(buf, 64, L"%d", cfg->musicSpotify);
     WritePrivateProfileStringW(L"Music", L"Spotify", buf, iniPath);
     swprintf_s(buf, 64, L"%d", cfg->overlayCards);
+    WritePrivateProfileStringW(L"Overlay", L"Music", buf, iniPath);
+    swprintf_s(buf, 64, L"%d", cfg->overlayNotices);
+    WritePrivateProfileStringW(L"Overlay", L"Notices", buf, iniPath);
+    swprintf_s(buf, 64, L"%d", cfg->overlayCards || cfg->overlayNotices);
     WritePrivateProfileStringW(L"Overlay", L"Enabled", buf, iniPath);
+    WritePrivateProfileStringW(L"Overlay", L"Corner", cfg->cardCorner, iniPath);
+    swprintf_s(buf, 64, L"%d", cfg->cardOpacity);
+    WritePrivateProfileStringW(L"Overlay", L"Opacity", buf, iniPath);
     WritePrivateProfileStringW(L"Music", L"Volume", nullptr, iniPath);   // gone: the playlist follows the game music volume
     WritePrivateProfileStringW(L"Music", L"Playlist", cfg->musicPlaylist, iniPath);
-    swprintf_s(buf, 64, L"%d", cfg->onlineMode);
-    WritePrivateProfileStringW(L"Online", L"Mode", buf, iniPath);
-    WritePrivateProfileStringW(L"Online", L"Address", cfg->onlineAddr, iniPath);
+    WritePrivateProfileStringW(L"Online", L"Enabled", cfg->onlineOn ? L"1" : L"0", iniPath);
+    WritePrivateProfileStringW(L"Online", L"Mode", nullptr, iniPath);
+    WritePrivateProfileStringW(L"Online", L"Address", nullptr, iniPath);
     WritePrivateProfileStringW(L"Online", L"OpenPort", cfg->onlineUpnp ? L"1" : L"0", iniPath);
     swprintf_s(buf, 64, L"%d", cfg->minimizeOnPlay);
     WritePrivateProfileStringW(L"Launcher", L"MinimizeOnPlay", buf, iniPath);
@@ -575,7 +596,7 @@ static bool ProfUnlocked(const std::wstring &name);  // profiles_ui.inc
 static bool ProfAllUnlocked(const std::wstring &name);
 static bool ProfConsoleLiveries(const std::wstring &name);
 static bool ProfOfflineEconomy(const std::wstring &name);
-static std::wstring OnResolve(const wchar_t *text);   // online_ui.inc
+static bool ProfShortChallenges(const std::wstring &name);
 static void KbSetGameEnv();                          // controls_ui.inc
 // The game's Options > CHANGE USER (bridge profile_switch.inc) writes the chosen profile to onrush.ini
 // [Player] SwitchTo and ends with this exit code; the launcher then starts it again with that profile.
@@ -607,6 +628,7 @@ static void RemoveConsoleD3DCompiler(const wchar_t *gameDir)
 }
 
 #include "mods_build.inc"
+#include "splash.inc"
 
 static DWORD WINAPI GameSupervisorThread(LPVOID lpParam)
 {
@@ -643,6 +665,7 @@ static DWORD WINAPI GameSupervisorThread(LPVOID lpParam)
     swprintf_s(envBuf, 64, L"%d", cfg->fpsLimit);
     SetEnvironmentVariableW(L"ONRUSH_FPS_LIMIT", envBuf);
     SetEnvironmentVariableW(L"ONRUSH_INI", iniPath);
+    SplashSetGameEnv();
     {   // what the player is doing, written by the bridge for Discord (presence.inc)
         std::wstring presence = iniPath;
         presence = presence.substr(0, presence.find_last_of(L"\\/") + 1) + L"presence.txt";
@@ -752,14 +775,13 @@ static DWORD WINAPI GameSupervisorThread(LPVOID lpParam)
     bool unlockCosmetics = !economy && !unlockAll && ProfUnlocked(cfg->playerName);
     bool liveries = true;
     SetEnvironmentVariableW(L"ONRUSH_GS_LOCAL", economy ? L"1" : nullptr);
+    SetEnvironmentVariableW(L"ONRUSH_SHORT_CHALLENGES", ProfShortChallenges(cfg->playerName) ? L"1" : nullptr);
     // Online tab: the bridge's LAN mode (src/d3d12_x/lan.inc)
-    std::wstring room = cfg->onlineMode == 2 ? OnResolve(cfg->onlineAddr) : std::wstring();
-    const bool online = cfg->onlineMode == 1 || !room.empty();
-    SetEnvironmentVariableW(L"ONRUSH_LAN_JOIN", room.empty() ? nullptr : room.c_str());
+    const bool online = cfg->onlineOn != 0;
     swprintf_s(cmdLine, L"\"%ls\"%ls%ls%ls", targetExe,
                unlockAll ? L" -giveentitlements -unlockall" : unlockCosmetics ? L" -giveentitlements -unlockcosmetics" : L"",
                liveries ? L" -consoleliveries" : L"", online ? L" -langame" : L"");
-    if (online) LogPrintf(L"[Online] %ls%ls\r\n", room.empty() ? L"criando uma sala" : L"entrando em ", room.c_str());
+    if (online) LogPrintf(L"[Online] ligado\r\n");
     LogPrintf(L"[LAUNCHER] Perfil: %ls | desbloqueio: %ls%ls%ls\r\n", cfg->playerName,
               unlockAll ? L"tudo" : unlockCosmetics ? L"cosméticos" : L"nenhum", liveries ? L" + pinturas de console" : L"",
               economy ? L" | economia offline" : L"");

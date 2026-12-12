@@ -1,5 +1,37 @@
 # Changelog
 
+## v0.4.3 — conquistas, salas da rede local no jogo e preparação mais rápida
+
+**Como atualizar:** o próprio launcher oferece a atualização. Também dá para descompactar este zip por cima da pasta atual.
+
+### Novidades
+- **Conquistas** no launcher (aba nova), no menu principal e no menu de pausa: progresso geral, barra em cada conquista e filtro entre todas, concluídas e não finalizadas. A lista aparece depois de abrir o jogo uma vez com o perfil.
+- **Posição e aparência dos balões** (cantos da tela, sólidos ou transparentes) nas Configurações.
+- **Balões com visual próprio:** a música aparece em uma cápsula com a capa em disco; a conquista, em um cartão com a cor do troféu; quem entra ou sai da sala, em uma pílula pequena no canto inferior direito.
+- Na aba Playlist, o **balão de música** e os **avisos no jogo** ligam e desligam separadamente.
+- **Tela de aviso legal** logo ao clicar em JOGAR, enquanto o jogo carrega.
+- **Experimental** (aba Perfis, por perfil): **Desafios em 1/10 e ranqueado**. As metas dos desafios caem para um décimo e os ranqueados passam a contar pelas corridas normais, uma divisão por vez. Desligado, volta às metas originais; o que já foi concluído continua pago.
+
+### Online
+- **Jogo rápido** abre um menu com as salas da rede local, criar sala e **Entrar pelo IP copiado**; quem cria a sala pode usar **Copiar meu IP**.
+- A aba Online do launcher ficou só com ligar o online e abrir a porta no roteador (o campo de IP saiu).
+- Na sala, aparecem só os jogadores reais, sem os nomes dos bots.
+- Quem entra numa sala vai para a **tela do evento**, com a lista de jogadores; quem começa a partida é o anfitrião.
+- A faixa da sala no alto da tela some sozinha depois de alguns segundos.
+- **Não conseguiu jogar pela internet pelo roteador/modem?** Use o **Radmin VPN**: todos entram na mesma rede do Radmin e a sala aparece como se fosse rede local.
+
+### Agradecimentos
+- **Noob** e **Daemon**, pelos testes online.
+
+### Correções
+- **Desafios** (cartões de jogador) voltam a ser concluídos e liberados: nível, medalhas, vitórias, veículos, classes, personagens, modos, social e Superstar. Os de nível valem na hora, mesmo para o nível já alcançado; medalhas e vitórias contam a partir das próximas corridas. O ranqueado só conta com a opção experimental (em Novidades); a temporada continua indisponível.
+- **F11** (captura de defeitos) grava os desenhos de dois quadros seguidos, para investigar as piscadas.
+- **Carros invisíveis** na garagem e nas recompensas depois de uma corrida: um item de desenho com dados ruins fazia o resto da lista não ser desenhado.
+- **Save copiado** de outra pasta: o launcher passa a usar o perfil copiado em vez de começar um novo.
+- Duas causas de fechamento (tela de MVP e durante a corrida) agora são contidas.
+- **Preparação de shaders** mais rápida.
+- O foco passa para a janela do jogo antes de o launcher minimizar.
+
 ## v0.4.2 — times no online, sala mais clara, PlayStation 4 e contenção de falhas
 
 **Como atualizar:** o próprio launcher oferece a atualização. Também dá para descompactar este zip por cima da pasta atual.

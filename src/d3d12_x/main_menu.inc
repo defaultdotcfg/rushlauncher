@@ -1,4 +1,5 @@
-// "Quit" at the end of the main menu, with a confirmation (the Xbox game has no way to close itself).
+// "Achievements" (ach_panel.inc) and "Quit" at the end of the main menu; Quit asks first (the Xbox game has no way
+// to close itself).
 //
 // The main menu page (game/ui/mainmenu/mainmenupage.cpp) keeps its entries in a 0x4A8-byte object at
 // page+0x2D8, filled by the page constructor (exe+0x346972..0x3469A7 without the debug menu):
@@ -14,11 +15,13 @@
 // enabled check is replaced by the same code that also enables our entry; the event handler shows the
 // confirmation for our entry and gives it its description.
 namespace profsw { static void OnMainMenu(); }  // profile_switch.inc
+namespace achpanel { static void Open(); static bool IsOpen(); }   // ach_panel.inc
 
 namespace mainmenu {
 
 static const int kGameCount = 8;
-static const int kQuitIndex = kGameCount;
+static const int kAchIndex = kGameCount;
+static const int kQuitIndex = kGameCount + 1;
 static const char **g_keys = nullptr;   // the game's 8 text keys + ours
 static const char **g_pages = nullptr;  // the game's 8 page names + a placeholder (never opened)
 
@@ -31,7 +34,7 @@ static uint8_t __cdecl Enabled(const uint8_t *obj, int index) {
   const uint8_t *flags = *(const uint8_t *const *)(obj + 0x498);
   if (!flags) return 1;
   if (index >= *(const int32_t *)(obj + 0x4A0)) return 0;
-  if (index == kQuitIndex && IsMainMenu(obj)) return 1;
+  if ((index == kAchIndex || index == kQuitIndex) && IsMainMenu(obj)) return 1;
   return flags[(uint32_t)index];
 }
 
@@ -46,6 +49,7 @@ typedef void(__cdecl *PFN_Event)(uint8_t *page, void *table, int event, int inde
 static PFN_Event g_trueEvent = nullptr;
 
 static void __cdecl HookEvent(uint8_t *page, void *table, int event, int index) {
+  if (achpanel::IsOpen()) return;   // a click must not reach the menu behind the achievements screen
   uint8_t *obj = *(uint8_t **)(page + 0x2D8);
   if (IsMainMenu(obj)) g_seen = true;
   if (IsMainMenu(obj)) profsw::OnMainMenu();  // after a profile switch: the notice, once
@@ -56,11 +60,16 @@ static void __cdecl HookEvent(uint8_t *page, void *table, int event, int index) 
       log_line("[menu] WARNING: no free dialog request; quit not asked\r\n");
     return;
   }
+  if (IsMainMenu(obj) && index == kAchIndex && event == 3 && table == *(void **)(obj + 0x480)) {
+    ((void (*)())((uint8_t *)gfxopt::g_exe + 0x001D7340))();
+    achpanel::Open();
+    return;
+  }
   g_trueEvent(page, table, event, index);
-  if (ours) {
+  if (IsMainMenu(obj) && (ours || index == kAchIndex)) {
     void *desc = *(void **)(page + 0x1A88);
     typedef void (*PFN_SetText)(void *el, const char *key);
-    if (desc) ((PFN_SetText)((uint8_t *)gfxopt::g_exe + 0x001EFE90))(desc, "ID_RL_QUIT_DESC");
+    if (desc) ((PFN_SetText)((uint8_t *)gfxopt::g_exe + 0x001EFE90))(desc, ours ? "ID_RL_QUIT_DESC" : "ID_RL_ACH_DESC");
   }
 }
 
@@ -92,6 +101,8 @@ static void Install(HMODULE hExe) {
   g_pages = (const char **)(mem + 0x80);
   memcpy(g_keys, gameKeys, kGameCount * sizeof(char *));
   memcpy(g_pages, gamePages, kGameCount * sizeof(char *));
+  g_keys[kAchIndex] = "ID_RL_ACH";
+  g_pages[kAchIndex] = "RushLauncherAchievements";
   g_keys[kQuitIndex] = "ID_RL_QUIT";
   g_pages[kQuitIndex] = "RushLauncherQuit";
 
@@ -103,10 +114,64 @@ static void Install(HMODULE hExe) {
   void *to = (void *)&Enabled;
   memcpy(jmp + 6, &to, 8);
   int32_t dk = (int32_t)((uint8_t *)g_keys - (leaKeys + 7)), dp = (int32_t)((uint8_t *)g_pages - (leaPages + 7));
-  uint8_t n = kGameCount + 1;
+  uint8_t n = kGameCount + 2;
   ok = gfxopt::WriteCode(enabled, jmp, sizeof(jmp)) && gfxopt::WriteCode(leaKeys + 3, &dk, 4) &&
        gfxopt::WriteCode(leaPages + 3, &dp, 4) && gfxopt::WriteCode(count + 7, &n, 1);
   log_line("[menu] main menu QUIT %s\r\n", ok ? "added" : "PATCH FAILED");
 }
 
 }  // namespace mainmenu
+
+// The same entry at the end of the pause menu. Its list (set up at exe+0x391410) has the row count and the text
+// callback loaded by rip-relative lea, and the text table is only used by that callback (exe+0x38CF20):
+//   exe+0x391469 lea rcx, count callback (exe+0x38E5C0: *out = 5; other lists share it, so only this lea changes)
+//   exe+0x38CF45 lea rcx, text keys (exe+0x1432F20: resume, photo mode, settings, restart, quit)
+//   exe+0x3708B0 the page's events (page, table, event, index); event 3 = confirm
+namespace pausemenu {
+
+static const int kGameCount = 5;
+
+typedef void(__cdecl *PFN_Event)(uint8_t *page, void *table, int event, int index);
+static PFN_Event g_trueEvent = nullptr;
+
+static void __cdecl HookEvent(uint8_t *page, void *table, int event, int index) {
+  if (achpanel::IsOpen()) return;
+  if (event == 3 && index == kGameCount) {
+    ((void (*)())((uint8_t *)gfxopt::g_exe + 0x001D7340))();
+    achpanel::Open();
+    return;
+  }
+  g_trueEvent(page, table, event, index);
+}
+
+static void Install(HMODULE hExe) {
+  uint8_t *exe = (uint8_t *)hExe;
+  uint8_t *leaCount = exe + 0x00391469, *leaKeys = exe + 0x0038CF45, *event = exe + 0x003708B0;
+  const char **gameKeys = (const char **)(exe + 0x01432F20);
+  static const uint8_t kEvent[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x20};
+  auto leaTarget = [](uint8_t *p) { return p + 7 + *(int32_t *)(p + 3); };
+  const bool ok = leaCount[0] == 0x48 && leaCount[1] == 0x8D && leaCount[2] == 0x0D && leaTarget(leaCount) == exe + 0x0038E5C0 &&
+                  leaKeys[0] == 0x48 && leaKeys[1] == 0x8D && leaKeys[2] == 0x0D && leaTarget(leaKeys) == (uint8_t *)gameKeys &&
+                  memcmp(event, kEvent, sizeof(kEvent)) == 0 && strcmp(gameKeys[0], "ID_RESUME") == 0 &&
+                  strcmp(gameKeys[kGameCount - 1], "ID_QUIT") == 0;
+  uint8_t *mem = ok ? (uint8_t *)AllocateNearAddress(leaKeys, 0x80) : nullptr;
+  if (!mem) { log_line("[menu] WARNING: unexpected pause menu code; achievements not added\r\n"); return; }
+  const char **keys = (const char **)mem;
+  memcpy(keys, gameKeys, kGameCount * sizeof(char *));
+  keys[kGameCount] = "ID_RL_ACH";
+  uint8_t *count = mem + 0x40;
+  static const uint8_t kCountSix[] = {0xC7, 0x02, kGameCount + 1, 0x00, 0x00, 0x00, 0xC3};   // mov [rdx], 6 ; ret
+  DWORD old = 0;
+  if (!VirtualProtect(mem, 0x80, PAGE_EXECUTE_READWRITE, &old)) return;
+  memcpy(count, kCountSix, sizeof(kCountSix));
+  FlushInstructionCache(GetCurrentProcess(), mem, 0x80);
+  if (!mouse::HookAt(event, kEvent, sizeof(kEvent), (void *)&HookEvent, (void **)&g_trueEvent)) {
+    log_line("[menu] WARNING: pause menu event hook failed; achievements not added\r\n");
+    return;
+  }
+  const int32_t dk = (int32_t)((uint8_t *)keys - (leaKeys + 7)), dc = (int32_t)(count - (leaCount + 7));
+  const bool done = gfxopt::WriteCode(leaKeys + 3, &dk, 4) && gfxopt::WriteCode(leaCount + 3, &dc, 4);
+  log_line("[menu] pause menu achievements %s\r\n", done ? "added" : "PATCH FAILED");
+}
+
+}  // namespace pausemenu

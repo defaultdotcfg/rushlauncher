@@ -85,9 +85,9 @@ The game also gains **hood** and **cockpit** cameras, **Voices and text**, **Pla
 
 ### Playing with Friends
 
-In the launcher's **Online** tab, choose **Create a room** or **Join a room**. Rooms on your network show up by themselves. In the game, the host opens the **Online** card on the Play screen, waits for the friends and starts the race. Each player picks a team with **R3** or **F7**.
+In the launcher's **Online** tab, turn on **Play online**. In the game, the **Quick Match** card on the Play screen creates a room or joins one on your network; the host waits for the friends and starts the race. Over the internet, the host picks **Copy my IP** in the room menu and sends it to friends, who copy it and pick **Join by the copied IP** in the Quick Match menu (the host's UDP port 1337 must be open). Each player picks a team with **R3** or **F7**.
 
-Over the internet, the host's router must forward **UDP port 1337**: tick **Open the port on the router** (UPnP) or forward it there. Another option is a virtual network such as Radmin VPN or ZeroTier. The connection goes straight between the PCs, so players can see each other's IP address.
+Over the internet, the host's router must forward **UDP port 1337**: tick **Open the port on the router** (UPnP) or forward it there. If the room does not work through your router, use **Radmin VPN** (or another virtual network such as ZeroTier): everyone joins the same network and the room shows up as a local one. The connection goes straight between the PCs, so players can see each other's IP address.
 
 ## The Launcher
 
