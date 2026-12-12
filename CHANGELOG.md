@@ -1,5 +1,38 @@
 # Changelog
 
+## v0.4.2 — times no online, sala mais clara, PlayStation 4 e contenção de falhas
+
+**Como atualizar:** o próprio launcher oferece a atualização. Também dá para descompactar este zip por cima da pasta atual.
+
+### Online
+- **Cartão Online na tela Jogar:** com o modo online ligado no launcher, ele ocupa o lugar do Ranqueado (cujos servidores não existem mais). O anfitrião abre o cartão, espera os amigos e começa a corrida.
+- **Escolha de time:** cada jogador troca de equipe com **R3** (clique do analógico direito) ou **F7** nos menus. Antes, todos caíam no time do anfitrião.
+- **Nomes reais nas listas de equipes** da tela de configuração da partida, no lugar dos bots.
+- **Sala no topo da tela:** número de jogadores e o seu time. Entradas, saídas e trocas de time aparecem como um cartão no canto, sem precisar confirmar.
+- **Ping:** durante a corrida, um indicador no canto mostra o sinal.
+- **Lista de salas** da rede local na aba **Online**, com jogadores, andamento da corrida e ping.
+- **Abrir a porta no roteador** (UPnP, desligado por padrão), para amigos entrarem pela internet. Quem entra na sua sala pela internet vê o seu endereço IP.
+- Todos na sala precisam estar na versão 0.4.2 para a escolha de time funcionar.
+
+### Correções
+- Falhas que fechavam o jogo ou congelavam a tela **depois de uma corrida** agora são contidas em mais pontos.
+- **Primeiro início travando** ([issue #17](https://github.com/defaultdotcfg/rushlauncher/issues/17)): o jogo agora tenta destravar sozinho após 12 segundos parado.
+- Quando o Windows reinicia a placa de vídeo, o jogo explica o que houve e fecha, em vez de falhar sem mensagem.
+- Os relatórios de erro ficaram menores e mostram a falha que importa.
+
+### Novidades
+- **DualShock 4 (PS4) por USB**, lido direto como o DualSense. Ainda não foi testado num controle físico.
+- **Discord Rich Presence** mostra tela, modo, pista, veículo e placar.
+- **Suporte** no launcher: atalhos para o GitHub, o Discord e o Ko-fi.
+
+### Problemas conhecidos
+- **Carros deformados ou sumidos e fechamento depois de algumas corridas** ([#18](https://github.com/defaultdotcfg/rushlauncher/issues/18), [#19](https://github.com/defaultdotcfg/rushlauncher/issues/19)): a causa ainda não foi encontrada.
+- **Sombras**, principalmente em placas AMD ([#16](https://github.com/defaultdotcfg/rushlauncher/issues/16)): em investigação.
+- **Travamento ao carregar em alguns PCs** ([#21](https://github.com/defaultdotcfg/rushlauncher/issues/21)): ainda sem solução.
+- A vibração dos gatilhos continua desligada.
+
+Obrigado a quem testou e enviou relatórios.
+
 ## v0.4.1 — correções para placas AMD, volume da playlist e Spotify
 
 **Como atualizar:** o próprio launcher oferece a atualização. Também dá para descompactar este zip por cima da pasta atual.

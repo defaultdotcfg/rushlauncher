@@ -262,6 +262,23 @@ static const Text kTexts[] = {
   {"ID_RL_LAN_SEARCH", {"Room not found yet: %s", "Sala ainda não encontrada: %s", "Salle pas encore trouvée : %s",
                         "Sala aún no encontrada: %s", "Raum noch nicht gefunden: %s", "Stanza non ancora trovata: %s",
                         "Nie znaleziono jeszcze pokoju: %s"}},
+  {"ID_RL_ROOM_TITLE", {"ROOM", "SALA", "SALLE", "SALA", "RAUM", "STANZA", "POKÓJ"}},
+  {"ID_RL_ROOM_PLAYERS", {"Players", "Jogadores", "Joueurs", "Jugadores", "Spieler", "Giocatori", "Gracze"}},
+  {"ID_RL_LAN_TEAM1", {"%s is on Team 1", "%s está na Equipe 1", "%s est dans l'équipe 1", "%s está en el Equipo 1",
+                       "%s ist in Team 1", "%s è nella Squadra 1", "%s jest w drużynie 1"}},
+  {"ID_RL_LAN_TEAM2", {"%s is on Team 2", "%s está na Equipe 2", "%s est dans l'équipe 2", "%s está en el Equipo 2",
+                       "%s ist in Team 2", "%s è nella Squadra 2", "%s jest w drużynie 2"}},
+  {"ID_RL_ROOM_TEAM1", {"Team 1  •  R3 / F7: switch", "Equipe 1  •  R3 / F7: trocar", "Équipe 1  •  R3 / F7 : changer",
+                        "Equipo 1  •  R3 / F7: cambiar", "Team 1  •  R3 / F7: wechseln", "Squadra 1  •  R3 / F7: cambia",
+                        "Drużyna 1  •  R3 / F7: zmień"}},
+  {"ID_RL_ROOM_TEAM2", {"Team 2  •  R3 / F7: switch", "Equipe 2  •  R3 / F7: trocar", "Équipe 2  •  R3 / F7 : changer",
+                        "Equipo 2  •  R3 / F7: cambiar", "Team 2  •  R3 / F7: wechseln", "Squadra 2  •  R3 / F7: cambia",
+                        "Drużyna 2  •  R3 / F7: zmień"}},
+  {"ID_RL_ROOM_HOST", {"host", "anfitrião", "hôte", "anfitrión", "Host", "host", "gospodarz"}},
+  {"ID_RL_ROOM_WAIT", {"Waiting for friends...", "Aguardando amigos...", "En attente d'amis...", "Esperando amigos...",
+                       "Warte auf Freunde...", "In attesa di amici...", "Czekam na znajomych..."}},
+  {"ID_RL_ROOM_SEARCH", {"Looking for the room...", "Procurando a sala...", "Recherche de la salle...", "Buscando la sala...",
+                         "Raum wird gesucht...", "Ricerca della stanza...", "Szukam pokoju..."}},
   {"ID_RL_SAME_AS_TEXT", {"SAME AS TEXT", "IGUAL AO TEXTO", "COMME LE TEXTE", "IGUAL AL TEXTO", "WIE TEXT",
                           "COME IL TESTO", "JAK TEKST"}},
   {"ID_RL_LANG_EN", {"ENGLISH", "ENGLISH", "ENGLISH", "ENGLISH", "ENGLISH", "ENGLISH", "ENGLISH"}},
@@ -272,6 +289,16 @@ static const Text kTexts[] = {
   {"ID_RL_LANG_DE", {"DEUTSCH", "DEUTSCH", "DEUTSCH", "DEUTSCH", "DEUTSCH", "DEUTSCH", "DEUTSCH"}},
   {"ID_RL_LANG_IT", {"ITALIANO", "ITALIANO", "ITALIANO", "ITALIANO", "ITALIANO", "ITALIANO", "ITALIANO"}},
   {"ID_RL_LANG_PL", {"POLSKI", "POLSKI", "POLSKI", "POLSKI", "POLSKI", "POLSKI", "POLSKI"}},
+  // the Play screen's Online card (online_card.inc)
+  {"ID_RL_ONLINE_TITLE", {"ONLINE", "ONLINE", "EN LIGNE", "EN LÍNEA", "ONLINE", "ONLINE", "ONLINE"}},
+  {"ID_RL_ONLINE_DESC", {"Play with friends in your room, PC to PC.", "Jogue com os amigos da sua sala, de um PC para o outro.",
+                         "Jouez avec les amis de votre salle, de PC à PC.", "Juega con los amigos de tu sala, de un PC a otro.",
+                         "Spiele mit den Freunden in deinem Raum, von PC zu PC.", "Gioca con gli amici della tua stanza, da PC a PC.",
+                         "Graj ze znajomymi w swoim pokoju, z PC na PC."}},
+  {"ID_RL_ONLINE_GUEST", {"In this mode you join a friend's room. The host starts the match.", "Neste modo você entra na sala de um amigo. Quem começa a partida é o anfitrião.",
+                          "Dans ce mode, vous rejoignez la salle d'un ami. C'est l'hôte qui lance la partie.", "En este modo entras en la sala de un amigo. El anfitrión empieza la partida.",
+                          "In diesem Modus trittst du dem Raum eines Freundes bei. Der Host startet das Match.", "In questa modalità entri nella stanza di un amico. La partita la avvia l'host.",
+                          "W tym trybie dołączasz do pokoju znajomego. Mecz rozpoczyna gospodarz."}},
   // playlist (music.inc)
   {"ID_RL_PLAYLIST", {"PLAYLIST", "PLAYLIST", "PLAYLIST", "PLAYLIST", "PLAYLIST", "PLAYLIST", "PLAYLISTA"}},
   {"ID_RL_PL_MUSIC", {"MUSIC", "MÚSICA", "MUSIQUE", "MÚSICA", "MUSIK", "MUSICA", "MUZYKA"}},
@@ -295,7 +322,12 @@ static const char *const kFpsLabels[] = {"30 FPS", "60 FPS", "90 FPS", "120 FPS"
 typedef const char *(*PFN_Localise)(const char *key);
 static PFN_Localise g_trueLocalise = nullptr;
 
+static bool g_onlineCard = false;    // online_card.inc replaced the Ranked card
+static bool g_onlineEntry = false;   // the Custom game page was opened through it
+
 static const char *HookLocalise(const char *key) {
+  if (g_onlineCard && key && (strcmp(key, "ID_RANKED") == 0 || (g_onlineEntry && strcmp(key, "ID_CUSTOM_GAME") == 0)))
+    key = "ID_RL_ONLINE_TITLE";
   if (key && key[0] == 'I' && strncmp(key, "ID_RL_", 6) == 0) {
     if (strncmp(key + 6, "UPS_", 4) == 0) {
       if (strcmp(key + 10, "FSR") == 0) return ups::FsrName();

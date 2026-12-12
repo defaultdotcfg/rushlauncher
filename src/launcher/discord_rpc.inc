@@ -78,15 +78,27 @@ struct DiscordRpc
         return true;
     }
 
-    bool SetPlaying(long long startEpoch)
+    static std::string Escape(const std::string &s)
     {
-        char json[1024];
+        std::string out;
+        for (char c : s)
+        {
+            if (c == '"' || c == '\\') out += '\\';
+            if ((unsigned char)c >= 0x20) out += c;
+        }
+        return out;
+    }
+
+    // details and state: the two lines under the game's name (UTF-8)
+    bool SetPlaying(long long startEpoch, const std::string &details, const std::string &state)
+    {
+        char json[1536];
         sprintf_s(json,
             "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":%lu,\"activity\":{"
-            "\"details\":\"Jogando ONRUSH\",\"state\":\"RushLauncher v%ls\","
+            "\"details\":\"%.250s\",\"state\":\"%.250s\","
             "\"timestamps\":{\"start\":%lld},"
-            "\"assets\":{\"large_image\":\"onrush\",\"large_text\":\"ONRUSH\"}}},\"nonce\":\"%d\"}",
-            GetCurrentProcessId(), OLAUNCHER_VERSION, startEpoch, ++nonce);
+            "\"assets\":{\"large_image\":\"onrush\",\"large_text\":\"RushLauncher v%ls\"}}},\"nonce\":\"%d\"}",
+            GetCurrentProcessId(), Escape(details).c_str(), Escape(state).c_str(), startEpoch, OLAUNCHER_VERSION, ++nonce);
         std::string reply;
         if (!Write(1, json) || !ReadReply(&reply)) { lastError = "o Discord não respondeu ao SET_ACTIVITY"; Close(); return false; }
         if (reply.find("\"evt\":\"ERROR\"") != std::string::npos) { lastError = "o Discord recusou a atividade: " + reply.substr(0, 300); return false; }

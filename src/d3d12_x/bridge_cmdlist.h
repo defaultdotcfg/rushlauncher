@@ -1265,7 +1265,7 @@ static UINT STDMETHODCALLTYPE BridgeCmdList_ResourceBarrier(
             b.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
 
             ID3D12Resource* pRes = b.Transition.pResource;
-            if (!pRes || (uintptr_t)pRes < 0x10000 || IsBadReadPtr(pRes, sizeof(void*))) {
+            if (!pRes || (uintptr_t)pRes < 0x10000 || !ProbeReadable(pRes)) {
                 if (shouldLog) log_line("  barrier[%u]: SKIPPED null/invalid/unreadable pResource=%p\r\n", i, pRes);
                 continue;
             }

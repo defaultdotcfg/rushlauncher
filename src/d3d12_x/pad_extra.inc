@@ -1,6 +1,7 @@
 // ============================================================================
 // Extra controller support (included by onrush_d3d12_x.cpp, after the XINPUT_* structs):
-//   1. DualSense (PS5) read directly over USB HID, for when it does not show up as an XInput pad.
+//   1. DualSense (PS5) and DualShock 4 (PS4) read directly over USB HID, for when they do not show up as an XInput pad.
+//      The DualShock 4 has other report offsets and no trigger effects; its settings are the DualSense ones.
 //   2. Haptic feedback, kept apart per controller family:
 //        - DualSense: rumble motors + trigger effects, written as HID output reports (USB only).
 //        - Xbox pads with trigger motors (Xbox One / Series, GameSir G7 Pro in Xbox mode...): the game's
@@ -63,11 +64,11 @@ static const PadCfg &PadCfgGet() {
   return c;
 }
 
-// 0 none, 1 XInput pad, 2 DualSense over HID (read by ReadPad on every poll)
+// 0 none, 1 XInput pad, 2 Sony pad over HID (read by ReadPad on every poll)
 static volatile LONG g_padKind = 0;
 
 // ---------------------------------------------------------------------------------------------------------------
-// DualSense over USB HID
+// DualSense / DualShock 4 over USB HID
 // ---------------------------------------------------------------------------------------------------------------
 struct HIDD_ATTR_ { ULONG Size; USHORT VendorID; USHORT ProductID; USHORT VersionNumber; };
 typedef void (__stdcall *PFN_HidD_GetHidGuid)(GUID *);
@@ -75,6 +76,7 @@ typedef BOOLEAN (__stdcall *PFN_HidD_GetAttributes)(HANDLE, HIDD_ATTR_ *);
 
 static HANDLE g_dsH = INVALID_HANDLE_VALUE;
 static volatile LONG g_dsConnected = 0;
+static volatile LONG g_dsIsDs4 = 0;           // the open pad is a DualShock 4
 static BYTE g_dsRep[64] = {};
 static SRWLOCK g_dsLock = SRWLOCK_INIT;     // protects g_dsRep
 static SRWLOCK g_dsWriteLock = SRWLOCK_INIT; // serialises the output reports
@@ -114,8 +116,13 @@ static HANDLE DsOpen() {
       continue;
     }
     HIDD_ATTR_ a = {}; a.Size = sizeof(a);
-    if (pAttr(h, &a) && a.VendorID == 0x054C && (a.ProductID == 0x0CE6 || a.ProductID == 0x0DF2)) {
-      log_line("[pad] DualSense%s opened over HID (pid 0x%04X)\r\n", a.ProductID == 0x0DF2 ? " Edge" : "", a.ProductID);
+    const bool gotAttr = pAttr(h, &a) && a.VendorID == 0x054C;
+    const bool ds5 = gotAttr && (a.ProductID == 0x0CE6 || a.ProductID == 0x0DF2);
+    // DualShock 4: first model, second model, Sony's USB wireless adapter (same reports as the cable)
+    const bool ds4 = gotAttr && (a.ProductID == 0x05C4 || a.ProductID == 0x09CC || a.ProductID == 0x0BA0);
+    if (ds5 || ds4) {
+      log_line("[pad] %s opened over HID (pid 0x%04X)\r\n", ds4 ? "DualShock 4" : a.ProductID == 0x0DF2 ? "DualSense Edge" : "DualSense", a.ProductID);
+      InterlockedExchange(&g_dsIsDs4, ds4 ? 1 : 0);
       found = h;
     } else {
       CloseHandle(h);
@@ -148,8 +155,9 @@ static DWORD WINAPI DsThread(void *) {
       }
     } else if (!GetOverlappedResult(h, &ov, &got, FALSE)) ok = false;
     if (!ok) {
-      log_line("[pad] DualSense disconnected (error %lu)\r\n", GetLastError());
+      log_line("[pad] PlayStation pad disconnected (error %lu)\r\n", GetLastError());
       InterlockedExchange(&g_dsConnected, 0);
+      AcquireSRWLockExclusive(&g_dsLock); memset(g_dsRep, 0, sizeof(g_dsRep)); ReleaseSRWLockExclusive(&g_dsLock);   // the other model reads it differently
       AcquireSRWLockExclusive(&g_dsWriteLock);
       g_dsH = INVALID_HANDLE_VALUE;
       CloseHandle(h);
@@ -173,7 +181,7 @@ static void DsStart() {
   if (t) CloseHandle(t);
 }
 
-// DualSense report -> the same XINPUT_STATE_RAW the XInput path fills, so PollInput does not care where it came from.
+// DualSense / DualShock 4 report -> the same XINPUT_STATE_RAW the XInput path fills, so PollInput does not care where it came from.
 static bool DsRead(XINPUT_STATE_RAW *out) {
   DsStart();
   if (!g_dsConnected) return false;
@@ -184,7 +192,9 @@ static bool DsRead(XINPUT_STATE_RAW *out) {
   if (r[0] != 0x01) return false;  // no report yet
   auto axis = [](BYTE v) -> SHORT { int x = ((int)v - 128) * 257; return (SHORT)(x > 32767 ? 32767 : x < -32767 ? -32767 : x); };
   WORD w = 0;
-  const BYTE b0 = r[8], b1 = r[9], b2 = r[10];
+  // same bits in both pads; the DualShock 4 has the buttons before the triggers, and a counter in place of Create's byte
+  const bool ds4 = g_dsIsDs4 != 0;
+  const BYTE b0 = r[ds4 ? 5 : 8], b1 = r[ds4 ? 6 : 9];
   switch (b0 & 0x0F) {  // hat: 0 N, 1 NE, 2 E, 3 SE, 4 S, 5 SW, 6 W, 7 NW, 8 none
     case 0: w |= 0x0001; break;
     case 1: w |= 0x0001 | 0x0008; break;
@@ -205,11 +215,10 @@ static bool DsRead(XINPUT_STATE_RAW *out) {
   if (b1 & 0x20) w |= 0x0010;  // Options -> Menu (Start)
   if (b1 & 0x40) w |= 0x0040;  // L3
   if (b1 & 0x80) w |= 0x0080;  // R3
-  (void)b2;
-  out->dwPacketNumber = r[7];
+  out->dwPacketNumber = ds4 ? (DWORD)(r[7] >> 2) : r[7];
   out->Gamepad.wButtons = w;
-  out->Gamepad.bLeftTrigger = r[5];
-  out->Gamepad.bRightTrigger = r[6];
+  out->Gamepad.bLeftTrigger = r[ds4 ? 8 : 5];
+  out->Gamepad.bRightTrigger = r[ds4 ? 9 : 6];
   out->Gamepad.sThumbLX = axis(r[1]);
   out->Gamepad.sThumbLY = (SHORT)-axis(r[2]);  // HID: 0 = up
   out->Gamepad.sThumbRX = axis(r[3]);
@@ -263,7 +272,7 @@ static bool ReadPad(XINPUT_STATE_RAW *out) {
   if (cfg.mode != 2 && ReadXInput(out)) { ok = true; kind = 1; }
   else if (cfg.mode != 1 && DsRead(out)) { ok = true; kind = 2; }
   if (g_padKind != kind) {
-    log_line("[pad] input source: %s\r\n", kind == 1 ? "XInput" : kind == 2 ? "DualSense (HID)" : "none");
+    log_line("[pad] input source: %s\r\n", kind == 1 ? "XInput" : kind != 2 ? "none" : g_dsIsDs4 ? "DualShock 4 (HID)" : "DualSense (HID)");
     InterlockedExchange(&g_padKind, kind);
   }
   PadNoteSource(kind);
@@ -329,6 +338,12 @@ static bool DsWriteReport(const BYTE *rep, DWORD len) {
 }
 
 static void DsApplyVibration(const PadVib &v, const PadCfg &cfg) {
+  if (g_dsIsDs4) {   // DualShock 4: two motors, nothing in the triggers; flag 0x01 leaves the light bar alone
+    BYTE out[32] = {0x05, 0x01};
+    out[4] = ToByte(v.rm); out[5] = ToByte(v.lm);
+    DsWriteReport(out, sizeof(out));
+    return;
+  }
   BYTE rep[63] = {};
   rep[0] = 0x02;                                   // USB output report id
   rep[1] = 0x01 | 0x02;                            // flag0: compatible vibration + haptics select

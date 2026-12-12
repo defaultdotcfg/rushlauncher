@@ -28,6 +28,7 @@ struct Card {
   std::wstring artPath;                      // file whose cover art is shown (empty: a note glyph)
   std::wstring hint;                         // right-aligned small hint on the last row (e.g. which button skips)
   bool tags = false;                         // read title/artist/album from the file's tags (music cards)
+  bool person = false;                       // without art: a person glyph (room notices), not the note
   DWORD accent = 0xFFFF7A1A;                 // ARGB bar colour
   std::shared_ptr<std::vector<uint8_t>> artMem;   // encoded image (PNG/JPG) shown instead of the file's cover
 };
@@ -47,9 +48,32 @@ static DWORD g_holdMs = 6000;
 static bool g_inGame = true;
 static volatile LONG g_bbW = 0, g_bbH = 0;      // back buffer size (set by the Present path)
 static SRWLOCK g_fLock = SRWLOCK_INIT;
-static std::vector<uint32_t> g_fPx;             // premultiplied BGRA of the card
-static int g_fW = 0, g_fH = 0, g_fX = 0, g_fY = 0;
-static volatile LONG g_fAlpha = 255, g_fGen = 0, g_vis = 0;
+// What the Present path draws: 0 the card, 1 the room panel. Premultiplied BGRA, placed in back buffer pixels.
+struct Frame { std::vector<uint32_t> px; int w = 0, h = 0, x = 0, y = 0; LONG gen = 0; volatile LONG alpha = 255, vis = 0; };
+enum { kFrames = 2 };
+static Frame g_frames[kFrames];
+
+// The player-to-player room (lan.inc): a strip at the top of the menus. Empty head = no strip.
+struct Room {
+  std::wstring head, note;           // "Players (2/12)"; note: this player's team, or that the room is being looked for
+  bool pill = false;                 // in a race: only the signal, in a corner
+  int pillPing = -1;
+  std::wstring pingText;
+  bool operator==(const Room &o) const {
+    return head == o.head && note == o.note && pill == o.pill && pillPing == o.pillPing && pingText == o.pingText;
+  }
+};
+static Room g_room;
+static volatile LONG g_roomGen = 0;
+
+static void SetRoom(const Room &r) {   // any thread; cheap when nothing changed
+  if (!g_enabled || !g_wake) return;
+  AcquireSRWLockExclusive(&g_lock);
+  const bool changed = !(g_room == r);
+  if (changed) { g_room = r; InterlockedIncrement(&g_roomGen); }
+  ReleaseSRWLockExclusive(&g_lock);
+  if (changed) SetEvent(g_wake);
+}
 
 static const wchar_t *Ptbr() {   // label language: Portuguese when the user's UI language is Portuguese
   return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_PORTUGUESE ? L"TOCANDO AGORA" : L"NOW PLAYING";
@@ -191,6 +215,14 @@ static void DrawCard(Gdiplus::Graphics &g, const Card &c, Gdiplus::Bitmap *art, 
     g.SetClip(&cl);
     g.DrawImage(art, Gdiplus::RectF(ax, ay, artSz, artSz));
     g.ResetClip();
+  } else if (c.person) {
+    SolidBrush ph(Color(255, 40, 44, 56)), body(Color(255, 61, 220, 132));
+    GraphicsPath cl;
+    RoundRect(cl, ax, ay, artSz, artSz, 6.0f * s);
+    g.FillPath(&ph, &cl);
+    const float u = artSz / 100.0f;
+    g.FillEllipse(&body, ax + 35 * u, ay + 18 * u, 30 * u, 30 * u);
+    g.FillPie(&body, ax + 22 * u, ay + 54 * u, 56 * u, 56 * u, 180.0f, 180.0f);
   } else {
     SolidBrush ph(Color(255, 40, 44, 56));
     GraphicsPath cl;
@@ -234,6 +266,99 @@ static void DrawCard(Gdiplus::Graphics &g, const Card &c, Gdiplus::Bitmap *art, 
     g.DrawString(c.hint.c_str(), -1, &fHint, Gdiplus::RectF((float)w - pad - hw, hy, hw, 16.0f * s), &hf, &bHint);
   }
   if (!c.line3.empty()) g.DrawString(c.line3.c_str(), -1, &fAlb, Gdiplus::RectF(tx, y, tw - hw - 8.0f * s, 16.0f * s), &sf, &bAlb);
+}
+
+// ---- the room strip ------------------------------------------------------------------------------
+// Signal bars for a round trip in ms (-1: not measured yet): 4 good ... 1 poor.
+static int SignalLevel(int ms) { return ms < 0 ? 0 : ms < 45 ? 4 : ms < 90 ? 3 : ms < 150 ? 2 : 1; }
+
+static void DrawSignal(Gdiplus::Graphics &g, float x, float y, float h, float s, int ms) {
+  using namespace Gdiplus;
+  const int level = SignalLevel(ms);
+  const Color on = level >= 4 ? Color(255, 61, 220, 132) : level == 3 ? Color(255, 190, 220, 60) : level == 2 ? Color(255, 255, 176, 32) : Color(255, 240, 70, 60);
+  SolidBrush lit(on), off(Color(255, 84, 90, 108));
+  const float bw = 4.0f * s, gap = 2.0f * s;
+  for (int i = 0; i < 4; ++i) {
+    const float bh = h * (0.35f + 0.65f * i / 3.0f);
+    g.FillRectangle(i < level ? (Brush *)&lit : (Brush *)&off, x + i * (bw + gap), y + h - bh, bw, bh);
+  }
+}
+
+// Renders it again when the room or the screen size changes (in-game drawing only).
+static void UpdateRoom() {
+  using namespace Gdiplus;
+  static LONG drawnGen = -1;
+  static int drawnH = 0;
+  const int bw = (int)g_bbW, bh = (int)g_bbH;
+  if (!g_inGame || bw < 200 || bh < 120) return;
+  const LONG gen = g_roomGen;
+  if (gen == drawnGen && bh == drawnH) return;
+  drawnGen = gen;
+  drawnH = bh;
+  AcquireSRWLockShared(&g_lock);
+  const Room room = g_room;
+  ReleaseSRWLockShared(&g_lock);
+  Frame &f = g_frames[1];
+  if (room.head.empty() && !room.pill) { f.vis = 0; return; }
+
+  const float s = (float)bh / 1080.0f * g_scale * 1.15f;
+  const float pad = 8.0f * s, chipH = 36.0f * s;
+  FontFamily fam(L"Segoe UI");
+  Font fHead(&fam, 15.0f * s, FontStyleBold, UnitPixel), fName(&fam, 16.0f * s, FontStyleBold, UnitPixel),
+       fMs(&fam, 13.0f * s, FontStyleBold, UnitPixel);
+  SolidBrush white(Color(255, 255, 255, 255)), grey(Color(255, 196, 202, 218));
+  StringFormat sf;
+  sf.SetTrimming(StringTrimmingEllipsisCharacter);
+  sf.SetFormatFlags(StringFormatFlagsNoWrap);
+  sf.SetLineAlignment(StringAlignmentCenter);
+
+  int w, h;
+  float headW = 0, noteW = 0;
+  std::wstring pillText;
+  if (room.pill) {   // a race: just the signal, in a corner
+    pillText = room.pingText;
+    w = (int)(pad * 2 + 26.0f * s + 54.0f * s);
+    h = (int)(pad * 2 + 18.0f * s);
+  } else {   // the head and the note take what their text needs
+    Bitmap probe(1, 1);
+    Graphics g(&probe);
+    Gdiplus::RectF box;
+    g.MeasureString(room.head.c_str(), -1, &fHead, PointF(0, 0), &box);
+    headW = box.Width + 12.0f * s;
+    if (!room.note.empty()) { g.MeasureString(room.note.c_str(), -1, &fName, PointF(0, 0), &box); noteW = box.Width + 12.0f * s; }
+    w = (int)(pad * 2 + headW + noteW);
+    h = (int)(pad * 2 + chipH);
+  }
+  if (w <= 0 || h <= 0) return;
+  std::vector<uint32_t> px((size_t)w * h);
+  {
+    Bitmap bmp(w, h, w * 4, PixelFormat32bppPARGB, (BYTE *)px.data());
+    Graphics g(&bmp);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+    GraphicsPath bg;
+    RoundRect(bg, 0.5f, 0.5f, (float)w - 1.0f, (float)h - 1.0f, room.pill ? (float)h / 2 : 10.0f * s);
+    SolidBrush fill(Color(room.pill ? 200 : 225, 14, 16, 22));
+    g.FillPath(&fill, &bg);
+    if (room.pill) {
+      DrawSignal(g, pad + 4 * s, pad, 18.0f * s, s, room.pillPing);
+      g.DrawString(pillText.c_str(), -1, &fMs, Gdiplus::RectF(pad + 28 * s, pad, 54.0f * s, 18.0f * s), &sf, &white);
+    } else {
+      g.DrawString(room.head.c_str(), -1, &fHead, Gdiplus::RectF(pad + 4 * s, pad, headW - 4 * s, chipH), &sf, &white);
+      if (!room.note.empty()) g.DrawString(room.note.c_str(), -1, &fName, Gdiplus::RectF(pad + headW, pad, noteW, chipH), &sf, &grey);
+    }
+  }
+  // the strip: top of the screen, between the page title and the profile card; the signal: bottom right corner
+  int x = room.pill ? bw - w - (int)(bw * 0.025f) : (int)(bw * 0.47f) - w / 2;
+  if (x < 0) x = 0;
+  const int y = room.pill ? bh - h - (int)(bh * 0.05f) : (int)(bh * 0.022f);
+  AcquireSRWLockExclusive(&g_fLock);
+  f.px.swap(px);
+  f.w = w; f.h = h; f.x = x; f.y = y;
+  ++f.gen;
+  ReleaseSRWLockExclusive(&g_fLock);
+  f.alpha = 255;
+  f.vis = 1;
 }
 
 // ---- window thread -------------------------------------------------------------------------------
@@ -294,6 +419,7 @@ static DWORD WINAPI Thread(void *) {
 
   for (;;) {
     WaitForSingleObject(g_wake, have ? 16 : 250);
+    UpdateRoom();
     if (!have) {
       Card next;
       bool got = false;
@@ -323,14 +449,14 @@ static DWORD WINAPI Thread(void *) {
     }
     const ULONGLONG kIn = 260, kOut = 420;
     if (age >= g_holdMs + kOut) {
-      g_vis = 0;
+      g_frames[0].vis = 0;
       if (g_wnd) ShowWindow(g_wnd, SW_HIDE);
       shown = false;
       have = false;
       continue;
     }
     RECT cr;
-    if (!GameFront(&cr)) { g_vis = 0; if (shown) { ShowWindow(g_wnd, SW_HIDE); shown = false; } continue; }
+    if (!GameFront(&cr)) { g_frames[0].vis = 0; if (shown) { ShowWindow(g_wnd, SW_HIDE); shown = false; } continue; }
 
     const int cw = cr.right - cr.left, ch = cr.bottom - cr.top;
     const float s = (float)ch / 1080.0f * g_scale * 1.15f;
@@ -357,9 +483,9 @@ static DWORD WINAPI Thread(void *) {
       dirty = false;
       if (g_inGame) {
         AcquireSRWLockExclusive(&g_fLock);
-        g_fPx.assign((const uint32_t *)bits, (const uint32_t *)bits + (size_t)w * h);
-        g_fW = w; g_fH = h;
-        InterlockedIncrement(&g_fGen);
+        g_frames[0].px.assign((const uint32_t *)bits, (const uint32_t *)bits + (size_t)w * h);
+        g_frames[0].w = w; g_frames[0].h = h;
+        ++g_frames[0].gen;
         ReleaseSRWLockExclusive(&g_fLock);
       }
     }
@@ -376,10 +502,10 @@ static DWORD WINAPI Thread(void *) {
     int y = bottom ? cr.bottom - h - (bmargin > (int)margin ? bmargin : (int)margin) : cr.top + (int)margin;
     if (g_inGame) {
       AcquireSRWLockExclusive(&g_fLock);
-      g_fX = x; g_fY = y;
+      g_frames[0].x = x; g_frames[0].y = y;
       ReleaseSRWLockExclusive(&g_fLock);
-      g_fAlpha = alpha;
-      g_vis = 1;
+      g_frames[0].alpha = alpha;
+      g_frames[0].vis = 1;
       continue;
     }
     POINT pos = {x, y}, src = {0, 0};

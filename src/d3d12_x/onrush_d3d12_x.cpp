@@ -64,9 +64,24 @@ static bool VerboseLog() {
   return s;
 }
 static const unsigned LOG_CAP = 50;
+// Set while we probe memory that may legitimately fault (our own __try): the vectored handler stays quiet.
+static thread_local int t_expectFault = 0;
+// Set while a crash dump is written, so the per-format cap cannot hide it.
+static thread_local int t_dumpUncapped = 0;
+static bool ProbeReadable(const void *p) {   // IsBadReadPtr without the crash-handler noise
+  ++t_expectFault;
+  __try {
+    (void)*(void *volatile const *)p;
+    --t_expectFault;
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    --t_expectFault;
+    return false;
+  }
+}
 // returns 0 = write, 1 = write + "omitted" note, 2 = drop
 static int LogCapCheck(const char *format) {
-  if (format[0] == '%' || VerboseLog()) return 0;
+  if (format[0] == '%' || t_dumpUncapped || VerboseLog()) return 0;
   enum { N = 16384 };
   static const char *volatile s_keys[N];
   static volatile LONG s_counts[N];
@@ -4133,6 +4148,7 @@ static bool InputEnvFlag(const char *name) {
 // keystrokes / pad presses meant for other apps don't drive the game.
 // Set ONRUSH_INPUT_ANYFOCUS=1 to disable this check.
 static void MusicPadSkip();   // music.inc
+static void LanTeamToggle();  // lan.inc
 static bool GameWindowFocused() {
   static const bool s_anyFocus = InputEnvFlag("ONRUSH_INPUT_ANYFOCUS");
   if (s_anyFocus) return true;
@@ -4412,6 +4428,7 @@ static void PollInput(RawGamepadReading *pReading) {
   pReading->Buttons |= ScriptedButtons();
   { static bool s_l3 = false; const bool l3 = (pReading->Buttons & 0x4000) != 0; if (l3 && !s_l3) MusicPadSkip(); s_l3 = l3; }
   { static bool s_k = false; const bool k = GameWindowFocused() && (GetAsyncKeyState(VK_F8) & 0x8000) != 0; if (k && !s_k) MusicPadSkip(); s_k = k; }   // F8: next song (keyboard)   // L3: next song (music.inc)
+  { static bool s_r = false; const bool r = (pReading->Buttons & 0x8000) != 0 || (GameWindowFocused() && (GetAsyncKeyState(VK_F7) & 0x8000) != 0); if (r && !s_r) LanTeamToggle(); s_r = r; }   // R3 / F7: change team (lan.inc)
   gfxopt::DiagTick();  // ONRUSH_GFX_SWITCH test hook (gfx_options.inc)
 
   // Debug-only autodrive (crash repro without a human driver): ONRUSH_AUTODRIVE=<sec>
@@ -7269,9 +7286,13 @@ static void *__cdecl SafeMemsetGpuVa(void *dst, int val, size_t n) {
       log_line("[gpuva] skipped memset(%p, %d, %zu) (GPU VA, never written)\r\n", dst, val, n);
     return dst;
   }
+  ++t_expectFault;
   __try {
-    return memset(dst, val, n);
+    memset(dst, val, n);
+    --t_expectFault;
+    return dst;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
+    --t_expectFault;
     if (InterlockedIncrement(&s_gpuVaMemsetSkips) <= 4) {
       log_line("[gpuva] skipped memset(%p, %d, %zu): GPU VA is not CPU-mapped\r\n",
                dst, val, n);
@@ -7355,8 +7376,10 @@ static void PatchBootDoneFlag(HMODULE hExe) {
 #include "achievements.inc"   // the game's achievements as overlay cards
 #include "music.inc"
 #include "trax.inc"   // now-playing cards for the game's own soundtrack
+#include "presence.inc"   // what the player is doing (Discord)
 #include "pause_options.inc"
 #include "lan.inc"
+#include "online_card.inc"
 namespace ups { static void Install(HMODULE hExe); }   // upscaler.inc
 
 // Title screen without the dead online services. After "press A" the title state machine
@@ -7609,6 +7632,32 @@ static void PatchBadTransformIndexFD7E0(HMODULE hExe) {
     je[1] = 0x82; VirtualProtect(je, 2, old, &old); FlushInstructionCache(GetCurrentProcess(), je, 2);
     log_line("[race] exe+0x1060E7 loop end is now 'below end' (no endless walk)\r\n");
   }
+  // The walk advances by the group's item count (word +0x50). A corrupted item with count 0 never advances:
+  // the render jobs spin there for good and the game freezes after a race. Step over at least one item.
+  // Patched at the add itself (add rsi,rcx; xor r10b,r10b): other paths jump into the code just above it.
+  uint8_t *adv = (uint8_t *)hExe + 0x1060DA;
+  static const uint8_t kAdv[] = { 0x48, 0x03, 0xF1, 0x45, 0x32, 0xD2 };
+  uint8_t *st3 = memcmp(adv, kAdv, sizeof(kAdv)) == 0 ? (uint8_t *)AllocateNearAddress(adv, 64) : nullptr;
+  if (st3) {
+    VirtualProtect(st3, 64, PAGE_EXECUTE_READWRITE, &old);
+    uint8_t *s = st3;
+    const uint64_t b3 = (uint64_t)(adv + sizeof(kAdv));
+    *s++ = 0x48; *s++ = 0x85; *s++ = 0xC9;                                            // test rcx, rcx
+    *s++ = 0x75; *s++ = 0x05;                                                         // jnz +5
+    *s++ = 0xB9; *s++ = 0x60; *s++ = 0x00; *s++ = 0x00; *s++ = 0x00;                  // mov ecx, 0x60 (one item)
+    memcpy(s, kAdv, sizeof(kAdv)); s += sizeof(kAdv);                                 // add rsi, rcx ; xor r10b, r10b
+    *s++ = 0xFF; *s++ = 0x25; memset(s, 0, 4); s += 4; memcpy(s, &b3, 8); s += 8;    // jmp exe+0x1060E0
+    FlushInstructionCache(GetCurrentProcess(), st3, (size_t)(s - st3));
+    const int64_t d3 = (int64_t)(st3 - (adv + 5));
+    if (d3 >= INT32_MIN && d3 <= INT32_MAX && VirtualProtect(adv, sizeof(kAdv), PAGE_EXECUTE_READWRITE, &old)) {
+      adv[0] = 0xE9; int32_t r3 = (int32_t)d3; memcpy(adv + 1, &r3, 4); adv[5] = 0x90;
+      VirtualProtect(adv, sizeof(kAdv), old, &old);
+      FlushInstructionCache(GetCurrentProcess(), adv, sizeof(kAdv));
+      log_line("[race] exe+0x1060DA guarded (group count 0, endless walk)\r\n");
+    }
+  } else {
+    log_line("[race] exe+0x1060DA bytes differ; not patched\r\n");
+  }
   // Bucket id 0x7FFF (garbage material entry, crash exe+0x106089 after a lock xadd into the wrong
   // table) -> skip the item through the function's own skip path exe+0x1060B6.
   uint8_t *bs = (uint8_t *)hExe + 0x105E82;
@@ -7770,10 +7819,12 @@ static void PatchAllocThunk(HMODULE hExe) {
   ach::Install(hExe);
   music::Install(hExe);
   trax::Install(hExe);
+  presence::Install(hExe);
   pauseopt::Install(hExe);
   ups::Install(hExe);
   PatchSkipOnlineWait(hExe);
   lan::Install((uint8_t *)hExe);
+  if (lan::g_active) onlinecard::Install((uint8_t *)hExe);
   PatchVoiceLanguage(hExe);
   PatchUnlockCosmetics(hExe);
   liveries::Install(hExe);
@@ -10255,6 +10306,29 @@ HookedExecuteCommandLists(ID3D12CommandQueue *pQueue, UINT NumCommandLists,
       LogDredOnce(pDev);
       FlushD3D12InfoQueue("ExecuteCommandLists_DeviceRemoved");
       FlushDXGIInfoQueue("ExecuteCommandLists_DeviceRemoved");
+      // The GPU was reset (Windows TDR / driver fault): nothing can continue, and the game would crash on a null
+      // pointer a moment later (exit code 0xC0000005). Say what happened and what to try, then close cleanly.
+      static volatile LONG s_dialog = 0;
+      if (InterlockedExchange(&s_dialog, 1) == 0 && !IsDebuggerPresent() && GetEnvironmentVariableA("ONRUSH_NO_REMOVED_DIALOG", nullptr, 0) == 0) {
+        wchar_t msg[1024];
+        const LANGID lang = PRIMARYLANGID(GetUserDefaultUILanguage());
+        const wchar_t *fmt =
+          lang == LANG_PORTUGUESE
+            ? L"A placa de vídeo parou de responder e o Windows a reiniciou (erro 0x%08lX). O jogo precisa fechar.\n\n"
+              L"Tente: baixar \"Sombras\", \"Detalhe do mundo\" ou a escala de renderização nas Configurações do launcher; atualizar o driver de vídeo; "
+              L"fechar programas que usam a GPU.\n\nSe continuar, ligue \"Diagnóstico gráfico\" nas configurações avançadas e envie o relatório (Ver log > Enviar relatório)."
+          : lang == LANG_SPANISH
+            ? L"La tarjeta gráfica dejó de responder y Windows la reinició (error 0x%08lX). El juego debe cerrarse.\n\n"
+              L"Prueba: bajar \"Sombras\", \"Detalle del mundo\" o la escala de renderizado en los ajustes del launcher; actualizar el controlador de vídeo; "
+              L"cerrar programas que usan la GPU.\n\nSi continúa, activa \"Diagnóstico gráfico\" en los ajustes avanzados y envía el informe (Ver log > Enviar informe)."
+            : L"The graphics card stopped responding and Windows reset it (error 0x%08lX). The game has to close.\n\n"
+              L"Try: lowering Shadows, World detail or the render scale in the launcher settings; updating the video driver; "
+              L"closing programs that use the GPU.\n\nIf it keeps happening, turn on \"Graphics diagnostics\" in the advanced settings and send the report (View log > Send report).";
+        swprintf_s(msg, fmt, (unsigned long)reason);
+        log_line("[gpu] device removed: showing the explanation and closing\r\n");
+        MessageBoxW(nullptr, msg, L"RushLauncher", MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
+        TerminateProcess(GetCurrentProcess(), 0x887A0006);
+      }
     }
     pDev->Release();
   }
@@ -12635,13 +12709,40 @@ static void LogThreadStack(DWORD tid, const char *tag) {
   }
   CloseHandle(th);
 }
+// Deadlock breaker. A queue Wait(fence, v) that nobody can signal (the Signal sits behind another queue's Wait
+// on the first queue: issue #17) freezes the game for good. After a long stall, signal from the CPU every fence a
+// recent Wait still needs; the frame carries on, at worst with one frame of wrong ordering. Logged as [hang-break].
+static int BreakQueueWaits() {
+  LONG n = g_qfeN;
+  LONG from = n > 128 ? n - 128 : 0;
+  int released = 0;
+  for (LONG i = from; i < n; ++i) {
+    const QueueFenceEvent e = g_qfe[i & 255];
+    if (e.op != 'W' || !e.f) continue;
+    __try {
+      if (e.f->GetCompletedValue() < e.v) {
+        e.f->Signal(e.v);
+        ++released;
+        log_line("[hang-break] fence=%p signalled to %llu from the CPU (queue %p was waiting)\r\n", e.f, (unsigned long long)e.v, e.q);
+      }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+  }
+  return released;
+}
 static DWORD WINAPI HangWatchdogThread(LPVOID) {
   bool dumped = false;
+  static const bool s_noBreak = GetEnvironmentVariableA("ONRUSH_NO_HANG_BREAK", nullptr, 0) != 0;
+  ULONGLONG nextBreak = 0;
   for (;;) {
     Sleep(1000);
     ULONGLONG last = g_lastPresentTick;
     if (!last) continue;
     ULONGLONG idle = GetTickCount64() - last;
+    if (idle >= 12000 && !s_noBreak && GetTickCount64() >= nextBreak && g_pMainDevice && g_pMainDevice->GetDeviceRemovedReason() == S_OK) {
+      nextBreak = GetTickCount64() + 5000;
+      log_line("[hang-break] no Present for %llu ms: releasing pending queue waits\r\n", idle);
+      BreakQueueWaits();
+    }
     if (idle < 6000) { dumped = false; continue; }
     if (dumped) continue;
     dumped = true;
@@ -13548,6 +13649,7 @@ static LONG WINAPI VectoredCrashHandler(PEXCEPTION_POINTERS pExInfo) {
     return EXCEPTION_CONTINUE_SEARCH;
   if (HandleTraceException(pExInfo)) return EXCEPTION_CONTINUE_EXECUTION;
   DWORD code = pExInfo->ExceptionRecord->ExceptionCode;
+  if (t_expectFault && code == 0xC0000005) return EXCEPTION_CONTINUE_SEARCH;
 
   if (code == 0xE06D7363) // MSVC C++ Exception
   {
@@ -13592,6 +13694,72 @@ static LONG WINAPI VectoredCrashHandler(PEXCEPTION_POINTERS pExInfo) {
                (unsigned long long)((uint8_t *)pExInfo->ExceptionRecord->ExceptionAddress - hx), (long)n);
     c->Rsi = *(DWORD64 *)(c->Rbp + 0xC8);
     c->Rip = (DWORD64)(hx + 0x1060E0);
+    return EXCEPTION_CONTINUE_EXECUTION;
+  } else if (code == 0xC0000005 && pExInfo->ContextRecord &&
+             (uint8_t *)pExInfo->ExceptionRecord->ExceptionAddress == (uint8_t *)GetModuleHandleW(nullptr) + 0x1497D5) {
+    // Render job (exe+0x1497B0) got a list pointer that no longer points at a list (seen after a race:
+    // low half overwritten with 1.0f, so the null guard does not catch it). Nothing was written yet:
+    // leave the function (undo push rbp/rdi/r12/r15 and sub rsp,0x48) and skip this draw.
+    PCONTEXT c = pExInfo->ContextRecord;
+    const DWORD64 *sp = (const DWORD64 *)(c->Rsp + 0x48);
+    c->R15 = sp[0]; c->R12 = sp[1]; c->Rdi = sp[2]; c->Rbp = sp[3]; c->Rip = sp[4];
+    c->Rsp += 0x48 + 5 * 8;
+    c->Rax = 0;
+    static volatile LONG s_listAv = 0;
+    LONG n = InterlockedIncrement(&s_listAv);
+    if (n <= 10 || (n % 100) == 0) log_line("[race] bad render list at exe+0x1497D5 -> job skipped (%ld so far)\r\n", (long)n);
+    return EXCEPTION_CONTINUE_EXECUTION;
+  } else if (code == 0xC0000005 && pExInfo->ContextRecord &&
+             (uint8_t *)pExInfo->ExceptionRecord->ExceptionAddress == (uint8_t *)GetModuleHandleW(nullptr) + 0x1DD690 &&
+             (*(uint8_t **)pExInfo->ContextRecord->Rsp == (uint8_t *)GetModuleHandleW(nullptr) + 0x194B17 ||
+              *(uint8_t **)pExInfo->ContextRecord->Rsp == (uint8_t *)GetModuleHandleW(nullptr) + 0x194B56)) {
+    // exe+0x194AD0 composes a transform from two render resources; one is already gone (seen at the end of an
+    // online match). Answer the identity matrix and leave the function by its own epilogue.
+    PCONTEXT c = pExInfo->ContextRecord;
+    float *out = (float *)c->R15;                 // the function's output matrix (its fourth argument)
+    for (int i = 0; i < 16; ++i) out[i] = (i % 5) == 0 ? 1.0f : 0.0f;
+    const DWORD64 *r11 = (const DWORD64 *)(c->Rsp + 8 + 0xA0);
+    c->Rbx = r11[4]; c->Rbp = r11[5]; c->Rsi = r11[6];
+    c->R15 = r11[0]; c->R14 = r11[1]; c->Rdi = r11[2]; c->Rip = r11[3];
+    c->Rsp = (DWORD64)(r11 + 4);
+    static volatile LONG s_xfAv = 0;
+    LONG n = InterlockedIncrement(&s_xfAv);
+    if (n <= 10 || (n % 100) == 0) log_line("[race] missing resource at exe+0x1DD690 -> identity transform (%ld so far)\r\n", (long)n);
+    return EXCEPTION_CONTINUE_EXECUTION;
+  } else if (code == 0xC0000005 && pExInfo->ContextRecord &&
+             (uint8_t *)pExInfo->ExceptionRecord->ExceptionAddress == (uint8_t *)GetModuleHandleW(nullptr) + 0x153D6C) {
+    // exe+0x153B40 (returns bool) read an object whose memory was reused after a race. Leave the function
+    // through its own unwind data and answer false.
+    PCONTEXT c = pExInfo->ContextRecord;
+    DWORD64 base = 0, frame = 0;
+    PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry(c->Rip, &base, nullptr);
+    if (!rf) return EXCEPTION_CONTINUE_SEARCH;
+    void *handlerData = nullptr;
+    RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, c->Rip, rf, c, &handlerData, &frame, nullptr);
+    c->Rax = 0;
+    static volatile LONG s_viewAv = 0;
+    LONG n = InterlockedIncrement(&s_viewAv);
+    if (n <= 10 || (n % 100) == 0) log_line("[race] stale object at exe+0x153D6C -> call skipped (%ld so far)\r\n", (long)n);
+    return EXCEPTION_CONTINUE_EXECUTION;
+  } else if (code == 0xC0000005 && pExInfo->ContextRecord &&
+             (uint8_t *)pExInfo->ExceptionRecord->ExceptionAddress == (uint8_t *)GetModuleHandleW(nullptr) + 0x745E3) {
+    // exe+0x745E0 forwards a virtual call through a holder that now points at garbage (tail call, no frame).
+    PCONTEXT c = pExInfo->ContextRecord;
+    c->Rax = 0;
+    c->Rip = *(DWORD64 *)c->Rsp;
+    c->Rsp += 8;
+    static volatile LONG s_holderAv = 0;
+    LONG n = InterlockedIncrement(&s_holderAv);
+    if (n <= 10 || (n % 100) == 0)
+      log_line("[race] stale object at exe+0x745E3 -> 0, caller exe+0x%llX (%ld so far)\r\n",
+               (unsigned long long)(c->Rip - (DWORD64)GetModuleHandleW(nullptr)), (long)n);
+    return EXCEPTION_CONTINUE_EXECUTION;
+  } else if (code == 0xC0000005 && pExInfo->ContextRecord &&
+             (uint8_t *)pExInfo->ExceptionRecord->ExceptionAddress == (uint8_t *)GetModuleHandleW(nullptr) + 0x1345B4) {
+    // lookup at exe+0x1345A0 returned a bad pointer: answer 0
+    pExInfo->ContextRecord->Rax = 0;
+    pExInfo->ContextRecord->Rip = (DWORD64)((uint8_t *)GetModuleHandleW(nullptr) + 0x1345B7);
+    log_line("[race] bad lookup result at exe+0x1345B4 -> 0\r\n");
     return EXCEPTION_CONTINUE_EXECUTION;
   } else if (code == 0xC0000005 && pExInfo->ContextRecord &&
              (uint8_t *)pExInfo->ExceptionRecord->ExceptionAddress ==
@@ -13641,6 +13809,27 @@ static LONG WINAPI VectoredCrashHandler(PEXCEPTION_POINTERS pExInfo) {
         memmove(modName, pSlash + 1, strlen(pSlash + 1) + 1);
     }
 
+    {
+      static void *volatile s_addr[256];
+      static volatile LONG s_hits[256];
+      size_t h = ((uintptr_t)faultAddr >> 2) % 256;
+      for (size_t i = 0; i < 16; ++i, h = (h + 1) % 256) {
+        void *cur = InterlockedCompareExchangePointer(&s_addr[h], faultAddr, nullptr);
+        if (cur && cur != faultAddr) continue;
+        LONG n = InterlockedIncrement(&s_hits[h]);
+        if (n > 3) {
+          if ((n & (n - 1)) == 0) {
+            char line[160];
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "[VECTORED] same access violation at %s + 0x%llX, %ld times\r\n",
+                        modName, (unsigned long long)((uint64_t)faultAddr - (uint64_t)hFaultMod), (long)n);
+            log_line("%s", line);
+          }
+          return EXCEPTION_CONTINUE_SEARCH;
+        }
+        break;
+      }
+    }
+    ++t_dumpUncapped;
     log_line("\r\n[VECTORED] Access Violation (%s) at %p (%s + 0x%llX) "
              "targeting %p\r\n",
              pExInfo->ExceptionRecord->ExceptionInformation[0] == 0 ? "Read"
@@ -13751,6 +13940,7 @@ static LONG WINAPI VectoredCrashHandler(PEXCEPTION_POINTERS pExInfo) {
       }
     }
     log_line("[d3d12_x] Crash Handler completed for Access Violation\r\n");
+    --t_dumpUncapped;
   } else if ((code & 0xC0000000) == 0xC0000000 || code == 0x80000003) {
     PCONTEXT ctx = pExInfo->ContextRecord;
     void *faultAddr = pExInfo->ExceptionRecord->ExceptionAddress;

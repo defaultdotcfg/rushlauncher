@@ -39,7 +39,7 @@ The launcher handles everything: preparing the game from your copy, applying the
 - **Native Windows support.** The game's code runs directly on the CPU. Graphics are rendered using Direct3D 12.
 - **Automatic setup.** Shaders are read from the game packages, translated and compiled once, with a progress bar. The large packages (`dat\`, ~34 GB) are not duplicated, and version 1.0.64980.34 gets the 1.80.100.100 patch.
 - **PC graphics options.** Quality levels from Very Low to Ultra plus the console ones, a 30 to 240 FPS limit, 16:10, 21:9 and 32:9 aspect ratios, FSR 3.1/4 and NVIDIA DLSS.
-- **Controller, keyboard and mouse.** Xbox and DualSense (USB) controllers, rebindable keyboard, and mouse in menus and for the camera.
+- **Controller, keyboard and mouse.** Xbox, DualSense and DualShock 4 (USB) controllers, rebindable keyboard, and mouse in menus and for the camera.
 - **Play with friends.** PC-to-PC rooms, over your local network or the internet.
 - **Your music.** Your own playlist or Spotify (experimental) instead of the game's soundtrack.
 - **On-screen cards** for achievements and for the song that starts playing.
@@ -85,9 +85,9 @@ The game also gains **hood** and **cockpit** cameras, **Voices and text**, **Pla
 
 ### Playing with Friends
 
-In the launcher's **Online** tab, choose **Create a room** or **Join a room**. Rooms on your network show up by themselves. With everyone in the room, the host opens **Custom game** and starts the race.
+In the launcher's **Online** tab, choose **Create a room** or **Join a room**. Rooms on your network show up by themselves. In the game, the host opens the **Online** card on the Play screen, waits for the friends and starts the race. Each player picks a team with **R3** or **F7**.
 
-Over the internet, the host's router must forward **UDP port 1337**; another option is a virtual network such as Radmin VPN or ZeroTier.
+Over the internet, the host's router must forward **UDP port 1337**: tick **Open the port on the router** (UPnP) or forward it there. Another option is a virtual network such as Radmin VPN or ZeroTier. The connection goes straight between the PCs, so players can see each other's IP address.
 
 ## The Launcher
 
@@ -149,6 +149,7 @@ To update manually, simply extract the new ZIP archive over the existing launche
 ## Controls
 
 - **Xbox (XInput):** works out of the box.
+- **DualShock 4 (PS4) over USB:** read the same way as the DualSense (not yet tested on a physical controller).
 - **DualSense (PS5) over USB:** the game reads the controller without Steam Input or DS4Windows and shows the ✕ ○ □ △ buttons. In the **Controls** tab you can lock the icons (Xbox or PlayStation) and choose how the controller is read.
 - **Mouse:** in menus, hovering selects, left click confirms, right click goes back and the wheel scrolls. During races it turns the camera.
 - **Keyboard:** works as an Xbox controller, alongside a physical one, and is only read while the game window is focused.
@@ -195,6 +196,7 @@ F11 and F12 cannot be assigned because they are reserved for in-game shortcuts.
 | Shortcut | Action |
 |---|---|
 | **F8** or **L3** | Next song (playlist or Spotify) |
+| **F7** or **R3** | Change team in the online room |
 | **F12** | Takes a screenshot without the HUD (saved in the `fotos\` folder) |
 | **F11** | Saves the next 12 frames as BMP images (useful for reporting visual glitches) |
 | **Alt+Enter** | Switches between windowed mode and borderless fullscreen |

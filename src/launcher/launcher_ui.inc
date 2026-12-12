@@ -20,6 +20,13 @@
 #include "self_update.inc"
 #define ID_BTN_UPDATE     1030
 static HWND g_hBtnUpdate = nullptr;
+#define ID_SUP_GITHUB     1170
+#define ID_SUP_DISCORD    1171
+#define ID_SUP_KOFI       1172
+#define SUP_GITHUB_URL    L"https://github.com/defaultdotcfg/rushlauncher"
+#define SUP_DISCORD_URL   L"https://discord.gg/eS6UJtpVB6"
+#define SUP_KOFI_URL      L"https://ko-fi.com/defaultdotcfg"
+static HWND g_hSupGithub = nullptr, g_hSupDiscord = nullptr, g_hSupKofi = nullptr;
 
 // Layout (client area)
 #define UI_W        1000
@@ -48,6 +55,7 @@ static Gdiplus::Bitmap *LogoBitmap()
     return g_logo;
 }
 // Logo + version at the top of the 216 px rail (same on every tab).
+static void DrawRailSupport(Gdiplus::Graphics &g);   // below, with the strings
 static void DrawRailBrand(Gdiplus::Graphics &g)
 {
     Gdiplus::FontFamily ff(L"Segoe UI");
@@ -86,6 +94,7 @@ static void DrawRailBrand(Gdiplus::Graphics &g)
         g.DrawString(L"RUSHLAUNCHER", -1, &fBrand, Gdiplus::RectF(0.f, ly, 216.f, lh), &center, &white);
     }
     g.DrawString(L"v" OLAUNCHER_VERSION, -1, &fTag, Gdiplus::RectF(0.f, ly + lh + 6.f, 216.f, 16.f), &center, &orange);
+    DrawRailSupport(g);
 }
 static bool g_vsyncOn = true, g_d3dDebugOn = false, g_verboseOn = false, g_skipIntroOn = false, g_gfxDiagOn = false;
 static HWND g_hSkipIntroChk = nullptr;
@@ -129,7 +138,7 @@ enum UiStr {
     S_HOME_TITLE, S_HOME_HINT, S_INSTALL_TITLE, S_INSTALL_HINT, S_INSTALL_READY, S_INSTALL_MISSING,
     S_PATCH_ASK, S_PICK_PATCH, S_BAD_PATCH, S_PATCH_CONFIRM, S_PATCH_PROGRESS, S_PATCH_FAIL, S_HOME_PROFILE, S_HOME_PLAYTIME,
     S_MINIMIZE, S_THEME, S_THEME_DARK, S_THEME_LIGHT, S_TAB_SETTINGS, S_OLD_GAME, S_LOST_COPY, S_ASPECT, S_GFXDIAG, S_REPORT, S_REPORT_OK, S_REPORT_FAIL, S_PORT_SYNC_FAIL,
-    S_BASE_GAME, S_GAME_UPDATE, S_COPY_MISSING, S_UPD_MISSING, S_NEED_UPDATE, S_COUNT
+    S_BASE_GAME, S_GAME_UPDATE, S_COPY_MISSING, S_UPD_MISSING, S_NEED_UPDATE, S_SUPPORT, S_DONATE, S_COUNT
 };
 static const wchar_t *kUiStr[S_COUNT][3] = {
     { L"CONFIGURAÇÕES", L"SETTINGS", L"CONFIGURACIÓN" },
@@ -251,8 +260,52 @@ static const wchar_t *kUiStr[S_COUNT][3] = {
     { L"não encontrado", L"not found", L"no encontrado" },
     { L"não aplicada", L"not applied", L"no aplicada" },
     { L"Falta a atualização", L"Update missing", L"Falta la actualización" },
+    { L"SUPORTE", L"SUPPORT", L"SOPORTE" },
+    { L"\u2665 Apoie o projeto", L"\u2665 Support us", L"\u2665 Apoya el dev" },
 };
 static const wchar_t *T(UiStr s) { return kUiStr[s][g_uiLang]; }
+
+// ---- support links in the rail: title, the GitHub and Discord marks, and the Ko-fi link -------------------------------
+#include "support_icons.inc"
+static void FillRound(HDC hdc, RECT r, int rad, COLORREF fill, COLORREF border);
+static void DrawRailSupport(Gdiplus::Graphics &g)
+{
+    Gdiplus::FontFamily ff(L"Segoe UI");
+    Gdiplus::Font f(&ff, 11, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+    Gdiplus::SolidBrush muted(GPC(COLOR_TEXT_MUTED));
+    g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+    g.DrawString(T(S_SUPPORT), -1, &f, Gdiplus::PointF(18, 572), &muted);
+}
+
+static void DrawSupportButton(HDC hdc, const RECT &r, int id, bool pressed)
+{
+    if (id == ID_SUP_KOFI)
+    {
+        SelectObject(hdc, g_hFontUI);
+        SetTextColor(hdc, pressed ? COLOR_TEXT_PRIMARY : COLOR_ACCENT_ORANGE);
+        RECT rt = r;
+        DrawTextW(hdc, T(S_DONATE), -1, &rt, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        return;
+    }
+    FillRound(hdc, r, 8, pressed ? g_pal.btnPressed : g_pal.btnFill, COLOR_BORDER);
+    const bool git = id == ID_SUP_GITHUB;
+    const float *pts = git ? kIconGithubPts : kIconDiscordPts;
+    const int *counts = git ? kIconGithubCounts : kIconDiscordCounts;
+    const int n = git ? kIconGithubN : kIconDiscordN;
+    const float size = 18.f, x0 = r.left + ((r.right - r.left) - size) / 2.f, y0 = r.top + ((r.bottom - r.top) - size) / 2.f, k = size / 24.f;
+    Gdiplus::Graphics g(hdc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    Gdiplus::GraphicsPath path(Gdiplus::FillModeAlternate);
+    for (int i = 0; i < n; ++i)
+    {
+        std::vector<Gdiplus::PointF> v(counts[i]);
+        for (int j = 0; j < counts[i]; ++j, pts += 2) v[j] = Gdiplus::PointF(x0 + pts[0] * k, y0 + pts[1] * k);
+        path.StartFigure();
+        path.AddPolygon(v.data(), counts[i]);
+    }
+    Gdiplus::SolidBrush ink(GPC(pressed ? COLOR_ACCENT_ORANGE : COLOR_TEXT_PRIMARY));
+    g.FillPath(&ink, &path);
+}
 
 // ---- "Gerar relatório" (log view): everything a bug report needs in one zip next to the launcher: the logs of
 // the last two sessions (launcher, bridge, kernel), the settings and the newest F11 captures. The files are
@@ -747,10 +800,12 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT *di)
     wchar_t text[128] = {};
     GetWindowTextW(di->hwndItem, text, 128);
     bool isNav = id == ID_TAB_HOME || id == ID_TAB_SETTINGS || id == ID_TAB_PLAYLIST || id == ID_TAB_SETUP || id == ID_TAB_PHOTOS || id == ID_TAB_CONTROLS || id == ID_TAB_ONLINE;
-    HBRUSH ownerBg = isNav ? CreateSolidBrush(COLOR_BG_MAIN) : g_hBrushCard;
+    const bool isSupport = id == ID_SUP_GITHUB || id == ID_SUP_DISCORD || id == ID_SUP_KOFI;
+    HBRUSH ownerBg = isNav || isSupport ? CreateSolidBrush(COLOR_BG_MAIN) : g_hBrushCard;
     FillRect(hdc, &r, ownerBg);
-    if (isNav) DeleteObject(ownerBg);
+    if (isNav || isSupport) DeleteObject(ownerBg);
     SetBkMode(hdc, TRANSPARENT);
+    if (isSupport) { DrawSupportButton(hdc, r, id, pressed); return; }
 
     if (isNav)
     {
@@ -769,10 +824,10 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT *di)
         }
         return;
     }
-    bool isToggle = (id == ID_PL_ENABLE || id == ID_PL_SPOTIFY || id == ID_PL_SHUFFLE || id == ID_PL_CARDS || id == ID_VSYNC_CHK || id == ID_DISCORD_CHK || id == ID_D3DDEBUG_CHK || id == ID_VERBOSE_CHK || id == ID_GFXDIAG_CHK || id == ID_SKIPINTRO_CHK || id == ID_BTN_ADVANCED || id == ID_PROF_UNLOCK || id == ID_PROF_UNLOCKALL || id == ID_PROF_LIVERIES || id == ID_PROF_ECONOMY || id == ID_MINIMIZE_CHK);
+    bool isToggle = (id == ID_PL_ENABLE || id == ID_PL_SPOTIFY || id == ID_PL_SHUFFLE || id == ID_PL_CARDS || id == ID_VSYNC_CHK || id == ID_DISCORD_CHK || id == ID_D3DDEBUG_CHK || id == ID_VERBOSE_CHK || id == ID_GFXDIAG_CHK || id == ID_SKIPINTRO_CHK || id == ID_BTN_ADVANCED || id == ID_PROF_UNLOCK || id == ID_PROF_UNLOCKALL || id == ID_PROF_LIVERIES || id == ID_PROF_ECONOMY || id == ID_MINIMIZE_CHK || id == ID_ON_UPNP);
     if (isToggle)
     {
-        bool on = id == ID_PL_ENABLE ? g_config.musicEnabled != 0 : id == ID_PL_SPOTIFY ? g_config.musicSpotify != 0 : id == ID_PL_SHUFFLE ? g_config.musicShuffle != 0 : id == ID_PL_CARDS ? g_config.overlayCards != 0 :
+        bool on = id == ID_ON_UPNP ? g_config.onlineUpnp != 0 : id == ID_PL_ENABLE ? g_config.musicEnabled != 0 : id == ID_PL_SPOTIFY ? g_config.musicSpotify != 0 : id == ID_PL_SHUFFLE ? g_config.musicShuffle != 0 : id == ID_PL_CARDS ? g_config.overlayCards != 0 :
                   id == ID_VSYNC_CHK ? g_vsyncOn : id == ID_DISCORD_CHK ? g_discordOn : id == ID_D3DDEBUG_CHK ? g_d3dDebugOn :
                   id == ID_VERBOSE_CHK ? g_verboseOn : id == ID_GFXDIAG_CHK ? g_gfxDiagOn : id == ID_SKIPINTRO_CHK ? g_skipIntroOn : id == ID_MINIMIZE_CHK ? g_minimizeOn : (id == ID_PROF_UNLOCK || id == ID_PROF_UNLOCKALL || id == ID_PROF_LIVERIES || id == ID_PROF_ECONOMY) ? ProfUnlockSwitchOn(id) : g_showAdvanced;
         if (id == ID_BTN_ADVANCED)
@@ -1009,20 +1064,49 @@ static long long g_discordStart = 0;   // game start (epoch seconds) shown as "e
 static bool g_discordShown = false;     // activity accepted by Discord for this game session
 static std::string g_discordLastErr;    // last failure already logged (logged once per change)
 
-// Discord Rich Presence while the game runs: (re)connects every 15 s until Discord accepts the activity, so it also works
-// when Discord is opened (or restarted) after the game. Every failure reason is written to the launcher log once.
+#include "discord_presence.inc"
+
+static std::string g_discordText;       // the two lines Discord is showing
+
+// Discord Rich Presence while the game runs: every 5 s it sends what the player is doing when it changed, and (re)connects
+// until Discord accepts it, so it also works when Discord is opened (or restarted) after the game. Every failure reason is
+// written to the launcher log once.
+// One log line per change of the first line (screen, mode, track): the points change all the time.
+static void DiscordLogShown(const std::string &details, const std::string &state)
+{
+    static std::string s_logged;
+    if (details == s_logged) return;
+    s_logged = details;
+    const std::string line = details + " | " + state;
+    wchar_t w[512] = {}; MultiByteToWideChar(CP_UTF8, 0, line.c_str(), -1, w, 511);
+    LogPrintf(L"[Discord] %ls\r\n", w);
+}
+
 static void DiscordUpdate()
 {
     if (!g_discordOn || !g_gameRunning) return;
-    if (g_discordShown && g_discord.Alive()) return;
+    std::string details, state;
+    DiscordPresenceText(details, state);
+    const std::string text = details + "\n" + state;
+    bool ok;
+    if (g_discordShown && g_discord.Alive())
+    {
+        if (text == g_discordText) return;
+        ok = g_discord.SetPlaying(g_discordStart, details, state);
+        if (ok) { g_discordText = text; DiscordLogShown(details, state); return; }
+    }
+    else
+    {
+        g_discordShown = false;
+        ok = g_discord.Connect(g_discordAppId) && g_discord.SetPlaying(g_discordStart, details, state);
+        if (ok) { g_discordShown = true; g_discordText = text; g_discordLastErr.clear(); LogPrintf(L"[Discord] Rich Presence ativo\r\n"); DiscordLogShown(details, state); return; }
+    }
     g_discordShown = false;
-    bool ok = g_discord.Connect(g_discordAppId) && g_discord.SetPlaying(g_discordStart);
-    if (ok) { g_discordShown = true; g_discordLastErr.clear(); LogPrintf(L"[Discord] Rich Presence ativo\r\n"); return; }
     if (g_discord.lastError != g_discordLastErr)
     {
         g_discordLastErr = g_discord.lastError;
         wchar_t w[512] = {}; MultiByteToWideChar(CP_UTF8, 0, g_discordLastErr.c_str(), -1, w, 511);
-        LogPrintf(L"[Discord] Rich Presence: %ls (tentando de novo a cada 15 s)\r\n", w);
+        LogPrintf(L"[Discord] Rich Presence: %ls (tentando de novo a cada 5 s)\r\n", w);
     }
 }
 static bool g_prepLaunch = true;      // start the game when the preparation finishes
@@ -1069,6 +1153,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
     if (msg == WM_NOTIFY && PhHandleNotify(hwnd, (NMHDR *)lParam)) return 0;
     if (msg == WM_NOTIFY && KbHandleNotify(hwnd, (NMHDR *)lParam)) return 0;
     if (msg == WM_NOTIFY && OnHandleNotify(hwnd, (NMHDR *)lParam)) return 0;
+    if (msg == WM_UPNP_STATE) { OnUpnpState(hwnd); return 0; }
     if (msg == WM_LAN_ROOMS) { OnRoomsFound(hwnd, (std::vector<LanRoom> *)lParam); return 0; }
     if (g_hTabSettings) { LRESULT plr = 0; if (PlHandleMessage(hwnd, msg, wParam, lParam, &plr)) return plr; }
     switch (msg)
@@ -1153,6 +1238,9 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         g_hReportBtn = CreateWindowW(L"BUTTON", L"", od & ~WS_VISIBLE, 428, UI_H - 56, 140, 30, hwnd, (HMENU)ID_BTN_REPORT, nullptr, nullptr);
         g_hBtnKill = nullptr;
         g_hBtnUpdate = CreateWindowW(L"BUTTON", L"", od, 16, UI_H - 48, 184, 30, hwnd, (HMENU)ID_BTN_UPDATE, nullptr, nullptr);
+        g_hSupGithub = CreateWindowW(L"BUTTON", L"GitHub", od, 16, 592, 30, 30, hwnd, (HMENU)ID_SUP_GITHUB, nullptr, nullptr);
+        g_hSupDiscord = CreateWindowW(L"BUTTON", L"Discord", od, 54, 592, 30, 30, hwnd, (HMENU)ID_SUP_DISCORD, nullptr, nullptr);
+        g_hSupKofi = CreateWindowW(L"BUTTON", L"Ko-fi", od, 92, 592, 116, 30, hwnd, (HMENU)ID_SUP_KOFI, nullptr, nullptr);
         PlCreateControls(hwnd);
         ProfCreateControls(hwnd);
         PhCreateControls(hwnd);
@@ -1253,7 +1341,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         if (g_minimizeOn && !IsIconic(hwnd)) { g_minimizedForGame = true; ShowWindow(hwnd, SW_MINIMIZE); }
         g_discordStart = (long long)time(nullptr); g_discordShown = false; g_discordLastErr.clear();
         DiscordUpdate();
-        SetTimer(hwnd, TIMER_DISCORD, 15000, nullptr);
+        SetTimer(hwnd, TIMER_DISCORD, 5000, nullptr);
         return 0;
 
     case WM_SHADER_PREP_DONE:
@@ -1512,6 +1600,9 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 if (dark != g_pal.dark) { ApplyTheme(hwnd, dark); ReadUiIntoConfig(); SaveIni(); }
             }
             return 0;
+        case ID_SUP_GITHUB: ShellExecuteW(hwnd, L"open", SUP_GITHUB_URL, nullptr, nullptr, SW_SHOWNORMAL); return 0;
+        case ID_SUP_DISCORD: ShellExecuteW(hwnd, L"open", SUP_DISCORD_URL, nullptr, nullptr, SW_SHOWNORMAL); return 0;
+        case ID_SUP_KOFI: ShellExecuteW(hwnd, L"open", SUP_KOFI_URL, nullptr, nullptr, SW_SHOWNORMAL); return 0;
         case ID_BTN_UPDATE:
             if (g_updateKnown && g_updateLast.status == UPD_NEWER && !g_updateChecking)
             {
@@ -1643,6 +1734,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
     {
         ReadUiIntoConfig();
         SaveIni();
+        UpShutdown(g_gameRunning);
         HFONT fonts[] = { g_hFontUI, g_hFontUIBold, g_hFontSmallCaps, g_hFontPlay, g_hFontLog };
         for (HFONT f : fonts) if (f) DeleteObject(f);
         HBRUSH brushes[] = { g_hBrushMain, g_hBrushCard, g_hBrushInput, g_hBrushLog };

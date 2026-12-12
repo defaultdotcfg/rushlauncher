@@ -578,6 +578,10 @@ static void HookBuild(uint8_t *page) {
 static void Install(HMODULE hExe) {
   g_exe = (uint8_t *)hExe;
   g_t0 = GetTickCount64();
+  // the game's music state, also what Discord's presence follows (presence.inc): hooked with or without a playlist
+  static const uint8_t kSetStateHead[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x20};
+  const bool stateHooked = mouse::HookAt(g_exe + 0x00332010, kSetStateHead, sizeof(kSetStateHead), (void *)&HookSetState, (void **)&g_trueSetState);
+  if (!stateHooked) log_line("[music] WARNING: unexpected music state code; no playlist, no presence\r\n");
   DWORD n = GetEnvironmentVariableW(L"ONRUSH_MUSIC_PLAYLIST", g_m3u, MAX_PATH);
   wchar_t ini[MAX_PATH] = {};
   const bool useSpotify = GetEnvironmentVariableW(L"ONRUSH_INI", ini, MAX_PATH) && GetPrivateProfileIntW(L"Music", L"Spotify", 0, ini) == 1;
@@ -596,12 +600,8 @@ static void Install(HMODULE hExe) {
            PlayableCount(), g_enabled == 2 ? "Spotify chosen" : g_enabled ? "replaces the game music" : "game music chosen", g_shuffle ? "shuffle" : "in order");
   if (found == 0 && !useSpotify) return;
 
-  // game music state and pause duck
-  static const uint8_t kSetStateHead[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x20};
-  if (!mouse::HookAt(g_exe + 0x00332010, kSetStateHead, sizeof(kSetStateHead), (void *)&HookSetState, (void **)&g_trueSetState)) {
-    log_line("[music] WARNING: unexpected music state code; playlist off\r\n");
-    return;
-  }
+  // pause duck
+  if (!stateHooked) return;
   for (auto &e : g_eventHandle) for (volatile uint32_t &h : e) h = 0xFFFFFFFFu;
   // mov r9,rcx; mov r8,rdx; mov rcx,[rip+x]; ... jmp [rax+0x140]
   static const uint8_t kNamed[] = {0x4C, 0x8B, 0xC9, 0x4C, 0x8B, 0xC2, 0x48, 0x8B, 0x0D};

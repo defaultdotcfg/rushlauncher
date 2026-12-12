@@ -39,7 +39,7 @@ O launcher cuida de tudo: prepara o jogo a partir da sua cópia, aplica o patch 
 - **Nativo no Windows.** O código do jogo roda direto na CPU. Os gráficos usam Direct3D 12.
 - **Preparação automática.** Os shaders são lidos dos pacotes do jogo, traduzidos e compilados uma vez, com barra de progresso. Os pacotes grandes (`dat\`, ~34 GB) não são duplicados, e quem tem a versão 1.0.64980.34 recebe o patch 1.80.100.100.
 - **Opções gráficas de PC.** Qualidades de Ultra baixa a Ultra e as de console, limite de quadros de 30 a 240 FPS, proporções 16:10, 21:9 e 32:9, FSR 3.1/4 e NVIDIA DLSS.
-- **Controle, teclado e mouse.** Controles de Xbox e DualSense (USB), teclado configurável e mouse nos menus e na câmera.
+- **Controle, teclado e mouse.** Controles de Xbox, DualSense e DualShock 4 (USB), teclado configurável e mouse nos menus e na câmera.
 - **Jogar com amigos.** Salas de um PC para o outro, pela rede local ou pela internet.
 - **Sua música.** Playlist própria ou Spotify (experimental) no lugar da trilha do jogo.
 - **Cartões na tela** para conquistas e para a música que começa a tocar.
@@ -83,9 +83,9 @@ O jogo também ganhou as câmeras de **capô** e **cockpit**, as páginas **Voze
 
 ### Jogar com amigos
 
-Na aba **Online** do launcher, escolha **Criar sala** ou **Entrar em uma sala**. As salas da sua rede aparecem sozinhas. Com todos na sala, o anfitrião abre o **Jogo personalizado** e começa a corrida.
+Na aba **Online** do launcher, escolha **Criar sala** ou **Entrar em uma sala**. As salas da sua rede aparecem sozinhas. No jogo, o anfitrião abre o cartão **Online** da tela Jogar, espera os amigos e começa a corrida. Cada jogador escolhe o time com **R3** ou **F7**.
 
-Pela internet, o roteador do anfitrião precisa liberar a porta **UDP 1337**; outra opção é uma rede virtual, como Radmin VPN ou ZeroTier.
+Pela internet, o roteador do anfitrião precisa liberar a porta **UDP 1337**: marque **Abrir a porta no roteador** (UPnP) ou libere por lá. Outra opção é uma rede virtual, como Radmin VPN ou ZeroTier. A conexão é direta entre os PCs, então os jogadores podem ver o endereço IP uns dos outros.
 
 ## O launcher
 
@@ -139,6 +139,7 @@ O launcher procura novas versões ao abrir (e no botão **Verificar atualizaçõ
 ## Controles
 
 - **Xbox (XInput):** funciona direto.
+- **DualShock 4 (PS4) por USB:** lido do mesmo jeito que o DualSense (ainda não testado num controle físico).
 - **DualSense (PS5) por USB:** o jogo lê o controle sem Steam Input nem DS4Windows e mostra os botões ✕ ○ □ △. Na aba **Controles** dá para fixar os ícones (Xbox ou PlayStation) e escolher como o controle é lido.
 - **Mouse:** nos menus, passar por cima seleciona, o clique confirma, o botão direito volta e a roda sobe e desce. Na corrida, ele gira a câmera.
 - **Teclado:** funciona como um controle de Xbox, ao mesmo tempo que o controle de verdade, e só é lido enquanto a janela do jogo está em foco.
@@ -179,6 +180,7 @@ Cada ação aceita duas teclas, e uma tecla pode servir para mais de uma ação.
 | Atalho | Ação |
 |---|---|
 | **F8** ou **L3** | Próxima música (playlist ou Spotify) |
+| **F7** ou **R3** | Trocar de time na sala online |
 | **F12** | Foto sem interface (pasta `fotos\`) |
 | **F11** | Salva os próximos 12 quadros como BMP (útil para reportar falhas de imagem) |
 | **Alt+Enter** | Alterna entre janela e tela cheia sem bordas |

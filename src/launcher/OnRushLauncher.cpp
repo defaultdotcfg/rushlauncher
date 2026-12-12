@@ -140,6 +140,7 @@ struct LauncherConfig
     wchar_t theme[8];       // launcher colours: dark or light
     int onlineMode;         // Online tab: 0 off, 1 create a room, 2 join the room at onlineAddr
     wchar_t onlineAddr[96]; // ip or name, optional :port
+    int onlineUpnp;         // creating a room: open its port on the router (upnp.inc)
 };
 
 static LauncherConfig g_config;
@@ -247,6 +248,7 @@ static void SetDefaultConfig(LauncherConfig *cfg)
     cfg->minimizeOnPlay = 1;
     cfg->onlineMode = 0;
     cfg->onlineAddr[0] = L'\0';
+    cfg->onlineUpnp = 0;
     wcscpy_s(cfg->theme, 8, L"dark");
 }
 
@@ -318,6 +320,7 @@ static void LoadConfigFile(const wchar_t *iniPath, LauncherConfig *cfg)
     cfg->onlineMode = GetPrivateProfileIntW(L"Online", L"Mode", cfg->onlineMode, iniPath);
     if (cfg->onlineMode < 0 || cfg->onlineMode > 2) cfg->onlineMode = 0;
     GetPrivateProfileStringW(L"Online", L"Address", cfg->onlineAddr, cfg->onlineAddr, _countof(cfg->onlineAddr), iniPath);
+    cfg->onlineUpnp = GetPrivateProfileIntW(L"Online", L"OpenPort", cfg->onlineUpnp, iniPath) != 0;
     cfg->minimizeOnPlay = GetPrivateProfileIntW(L"Launcher", L"MinimizeOnPlay", cfg->minimizeOnPlay, iniPath);
     // ini written before "Minimizar o launcher ao jogar" became on by default (v0.2.0): turn it on once
     if (GetPrivateProfileIntW(L"Launcher", L"ConfigVersion", 0, iniPath) < 2) cfg->minimizeOnPlay = 1;
@@ -389,6 +392,7 @@ static void SaveConfigFile(const wchar_t *iniPath, const LauncherConfig *cfg)
     swprintf_s(buf, 64, L"%d", cfg->onlineMode);
     WritePrivateProfileStringW(L"Online", L"Mode", buf, iniPath);
     WritePrivateProfileStringW(L"Online", L"Address", cfg->onlineAddr, iniPath);
+    WritePrivateProfileStringW(L"Online", L"OpenPort", cfg->onlineUpnp ? L"1" : L"0", iniPath);
     swprintf_s(buf, 64, L"%d", cfg->minimizeOnPlay);
     WritePrivateProfileStringW(L"Launcher", L"MinimizeOnPlay", buf, iniPath);
     WritePrivateProfileStringW(L"Launcher", L"Theme", cfg->theme, iniPath);
@@ -639,6 +643,12 @@ static DWORD WINAPI GameSupervisorThread(LPVOID lpParam)
     swprintf_s(envBuf, 64, L"%d", cfg->fpsLimit);
     SetEnvironmentVariableW(L"ONRUSH_FPS_LIMIT", envBuf);
     SetEnvironmentVariableW(L"ONRUSH_INI", iniPath);
+    {   // what the player is doing, written by the bridge for Discord (presence.inc)
+        std::wstring presence = iniPath;
+        presence = presence.substr(0, presence.find_last_of(L"\\/") + 1) + L"presence.txt";
+        DeleteFileW(presence.c_str());
+        SetEnvironmentVariableW(L"ONRUSH_PRESENCE", presence.c_str());
+    }
     SetEnvironmentVariableW(L"ONRUSH_LAUNCHER", L"1");   // the game was started by RushLauncher (profile switch)
 
     swprintf_s(envBuf, 64, L"%d", cfg->d3d12Debug);
@@ -646,7 +656,8 @@ static DWORD WINAPI GameSupervisorThread(LPVOID lpParam)
     SetEnvironmentVariableW(L"ONRUSH_GFX_DIAG", cfg->gfxDiag ? L"1" : nullptr);
     // the diagnostic option also traces GPU work, so a hang or removed device names the shader in the log
     SetEnvironmentVariableW(L"ONRUSH_BREADCRUMBS", cfg->gfxDiag ? L"1" : nullptr);
-    SetEnvironmentVariableW(L"ONRUSH_DRED", cfg->gfxDiag ? L"2" : nullptr);   // 2 = page faults only
+    // 2 = page faults only; cheap, so always on: a removed device then says whether a bad GPU address caused it
+    SetEnvironmentVariableW(L"ONRUSH_DRED", L"2");
     // debug mode: full bridge log + periodic frame_*.bmp captures in the game folder
     g_debugMode = cfg->verboseLog != 0;
     g_firstChanceLogged = 0;

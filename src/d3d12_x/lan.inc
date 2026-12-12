@@ -21,7 +21,13 @@ static BindFn g_trueBind = nullptr;
 static uint32_t g_joinIp = 0, g_bindIp = 0;   // network byte order
 static uint16_t g_joinPort = 1337;
 static bool g_joinDone = false;
+static bool g_active = false;   // the player-to-player mode is installed
+// The host's room takes players only while it is open. With the Online card (online_card.inc) it opens when that
+// card is picked and closes when a single-player one is; without the card it is always open.
+static bool g_open = true;
+static bool g_hostClosed = false;   // guest: the host closed the room
 static char g_joinName[64] = {};   // the host answered: its name, joined at the next pump
+static char g_hostName[64] = {};   // the host of the room joined
 
 struct Addr { uint32_t ip; uint16_t port; uint16_t pad; };   // ENetAddress: ip in network order, port in host order
 struct Known { char name[64]; Addr a; DWORD seen; bool hasRecord; uint8_t record[0x17C]; };
@@ -29,7 +35,7 @@ static Known g_known[16] = {};
 
 enum { kSlots = 15, kSlotSize = 0x490, kPeerSize = 0x2F8 };
 static const DWORD kMagic = 0x4E414C52;   // "RLAN"
-enum { kHello = 1, kInfo = 2, kRecord = 3, kBusy = 4 };   // kBusy: kInfo from a room that is racing
+enum { kHello = 1, kInfo = 2, kRecord = 3, kBusy = 4, kClose = 5, kPing = 6, kPong = 7, kTeam = 8, kTeams = 9 };   // kBusy: kInfo from a room that is racing
 enum { kRecordSize = 0x17C };
 
 template <class T> static T &At(void *p, size_t off) { return *(T *)((uint8_t *)p + off); }
@@ -74,7 +80,43 @@ struct Packet { DWORD magic; uint8_t type, count; char name[64]; Who who[12]; };
 // A player's record (exe+0x3EDBD0 filled it from the GameSparks profile): +0 name, +0x40 id, +0xA4 level,
 // +0xB8 the customisation of every vehicle. Plain data, so it travels as it is.
 struct RecordPacket { DWORD magic; uint8_t type, count; char name[64]; uint8_t record[kRecordSize]; };
+struct PingPacket { DWORD magic; uint8_t type, count; char name[64]; DWORD stamp; };   // stamp: the sender's clock, 0.1 ms
+struct TeamPacket { DWORD magic; uint8_t type, count; char name[64]; struct { char name[64]; uint8_t slot; } who[12]; };
 #pragma pack(pop)
+
+// ---- round trip to every player (PING out, PONG back with the same stamp) --------------------------------------
+static DWORD Stamp() {
+  static LARGE_INTEGER freq = {};
+  if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
+  LARGE_INTEGER n;
+  QueryPerformanceCounter(&n);
+  return (DWORD)(n.QuadPart * 10000 / freq.QuadPart);
+}
+struct Rtt { char name[64]; float ms; DWORD seen; };
+static Rtt g_rtt[16] = {};
+
+static void NoteRtt(const char *name, float ms) {
+  if (!name[0] || ms < 0 || ms > 5000) return;
+  Rtt *r = &g_rtt[0];
+  for (auto &c : g_rtt) {
+    if (strcmp(c.name, name) == 0) { r = &c; break; }
+    if (!c.name[0] || c.seen < r->seen) r = &c;
+  }
+  const bool fresh = strcmp(r->name, name) != 0 || GetTickCount() - r->seen > 5000;
+  if (fresh) strncpy_s(r->name, name, _TRUNCATE);
+  r->ms = fresh ? ms : r->ms * 0.7f + ms * 0.3f;
+  r->seen = GetTickCount();
+}
+
+// -1 when nothing came back lately. ONRUSH_FAKE_PING=<ms> (dev) stands in for every player.
+static int PingOf(const char *name) {
+  static int fake = -2;
+  if (fake == -2) { char v[16] = {}; fake = GetEnvironmentVariableA("ONRUSH_FAKE_PING", v, sizeof(v)) ? atoi(v) : -1; }
+  if (fake >= 0) return fake;
+  for (auto &c : g_rtt)
+    if (c.name[0] && strcmp(c.name, name) == 0 && GetTickCount() - c.seen < 5000) return (int)(c.ms + 0.5f);
+  return -1;
+}
 
 static void SendBytes(const void *data, size_t len, const Addr &to) {
   struct { uint16_t family, port; uint32_t ip; uint64_t zero; } sa = {2, _byteswap_ushort(to.port), to.ip, 0};
@@ -139,6 +181,76 @@ static void Send(uint8_t type, const Addr &to) {
   SendBytes(&p, offsetof(Packet, who) + p.count * sizeof(Who), to);
 }
 
+// ---- teams: a member's competitor slot (+0x630, 0..11) is its place in the race, 0..5 one team, 6..11 the other ----
+// The host hands the slots out and tells everyone; each player picks its side with R3 / F7 in the menus.
+struct Side { char name[64]; int side; };
+static Side g_sides[16] = {};
+static volatile LONG g_toggle = 0;
+
+static uint8_t *Member(uint32_t i) { return At<uint8_t *>(Lobby(), 0x5BC0 + i * 8); }
+static uint32_t Members() { return min(At<uint32_t>(Lobby(), 0x5C28), 12u); }
+static uint8_t *MemberNamed(const char *name) {
+  for (uint32_t i = 0, n = Members(); i < n; ++i)
+    if (strcmp((char *)Member(i) + 0x5F0, name) == 0) return Member(i);
+  return nullptr;
+}
+static int &SlotOf(uint8_t *member) { return At<int>(member, 0x630); }
+
+static int &WantedSide(const char *name) {
+  Side *free_ = &g_sides[0];
+  for (auto &e : g_sides) {
+    if (strcmp(e.name, name) == 0) return e.side;
+    if (!e.name[0]) free_ = &e;
+    else if (!MemberNamed(e.name)) free_ = &e;   // gone: its place can be used again
+  }
+  strncpy_s(free_->name, name, _TRUNCATE);
+  free_->side = 0;
+  return free_->side;
+}
+
+static void SendTeams() {
+  TeamPacket p = {};
+  p.magic = kMagic; p.type = kTeams;
+  strncpy_s(p.name, g_name, _TRUNCATE);
+  for (uint32_t i = 0, n = Members(); i < n; ++i) {
+    strncpy_s(p.who[p.count].name, (char *)Member(i) + 0x5F0, _TRUNCATE);
+    p.who[p.count++].slot = (uint8_t)SlotOf(Member(i));
+  }
+  for (int i = 0; i < kSlots; ++i)
+    if (uint8_t *peer = At<uint8_t *>(Slot(i), 0x48)) if (SlotState(i) == 4)
+      SendBytes(&p, offsetof(TeamPacket, who) + p.count * sizeof(p.who[0]), At<Addr>(peer, 0x24));
+}
+
+static void Teams() {
+  const bool toggle = InterlockedExchange(&g_toggle, 0) != 0;
+  if (Racing()) return;
+  uint8_t *self = MemberNamed(g_name);
+  if (!self || SlotOf(self) < 0 || SlotOf(self) >= 12) return;
+  if (g_joinIp) {   // a guest only asks
+    if (toggle && g_joinDone) {
+      TeamPacket p = {};
+      p.magic = kMagic; p.type = kTeam;
+      p.count = SlotOf(self) < 6 ? 1 : 0;   // the side wanted
+      strncpy_s(p.name, g_name, _TRUNCATE);
+      SendBytes(&p, offsetof(TeamPacket, who), Addr{g_joinIp, g_joinPort, 0});
+    }
+    return;
+  }
+  if (!g_open) return;
+  if (toggle) WantedSide(g_name) ^= 1;
+  bool changed = false;
+  for (uint32_t i = 0, n = Members(); i < n; ++i) {
+    int &slot = SlotOf(Member(i));
+    const int side = WantedSide((char *)Member(i) + 0x5F0);
+    if (slot < 0 || slot >= 12 || slot / 6 == side) continue;
+    bool used[12] = {};
+    for (uint32_t j = 0; j < n; ++j) { const int o = SlotOf(Member(j)); if (j != i && o >= 0 && o < 12) used[o] = true; }
+    for (int k = side * 6; k < side * 6 + 6; ++k)
+      if (!used[k]) { slot = k; changed = true; break; }
+  }
+  if (changed) SendTeams();
+}
+
 static int __fastcall Intercept(uint8_t *host, void *) {
   const uint8_t *data = At<uint8_t *>(host, 0x3A40);
   const size_t len = At<size_t>(host, 0x3A48);
@@ -151,6 +263,39 @@ static int __fastcall Intercept(uint8_t *host, void *) {
     if (Known *k = FindKnown(rp.name)) StoreRecord(*k, rp.record);
     return 1;
   }
+  if (data[4] == kPing || data[4] == kPong) {
+    PingPacket pp;
+    if (len != sizeof(pp)) return 1;
+    memcpy(&pp, data, len);
+    pp.name[63] = 0;
+    if (pp.type == kPing) {
+      pp.type = kPong;
+      strncpy_s(pp.name, g_name, _TRUNCATE);
+      SendBytes(&pp, sizeof(pp), At<Addr>(host, 0x3A38));
+    } else {
+      NoteRtt(pp.name, (float)(int)(Stamp() - pp.stamp) / 10.0f);
+    }
+    return 1;
+  }
+  if (data[4] == kTeam || data[4] == kTeams) {
+    TeamPacket tp = {};
+    if (len < offsetof(TeamPacket, who) || len > sizeof(tp)) return 1;
+    memcpy(&tp, data, len);
+    tp.name[63] = 0;
+    const Addr from = At<Addr>(host, 0x3A38);
+    if (!Lobby()) return 1;
+    if (tp.type == kTeam) {   // a guest asks for a side
+      Known *k = FindKnown(tp.name);
+      if (!g_joinIp && k && k->a.ip == from.ip && k->a.port == from.port && MemberNamed(tp.name)) WantedSide(tp.name) = tp.count & 1;
+    } else if (g_joinIp && from.ip == g_joinIp && from.port == g_joinPort && tp.count <= 12 &&
+               len == offsetof(TeamPacket, who) + tp.count * sizeof(tp.who[0])) {
+      for (int i = 0; i < tp.count; ++i) {
+        tp.who[i].name[63] = 0;
+        if (uint8_t *m = MemberNamed(tp.who[i].name)) if (tp.who[i].slot < 12) SlotOf(m) = tp.who[i].slot;
+      }
+    }
+    return 1;
+  }
   Packet p = {};
   if (len > sizeof(p)) return 1;
   memcpy(&p, data, len);
@@ -159,12 +304,13 @@ static int __fastcall Intercept(uint8_t *host, void *) {
   if (offsetof(Packet, who) + (size_t)p.count * sizeof(Who) != len) return 1;
   Learn(p.name, from);
   // a HELLO without a name is the launcher looking for rooms: only the host answers it
-  if (p.type == kHello && (p.name[0] || ((bool (*)())(g_exe + 0xDCEF0))())) Send(Racing() ? kBusy : kInfo, from);
+  if (p.type == kHello && (g_joinIp || g_open) && (p.name[0] || ((bool (*)())(g_exe + 0xDCEF0))())) Send(Racing() ? kBusy : kInfo, from);
   for (int i = 0; (p.type == kInfo || p.type == kBusy) && i < p.count; ++i) {
     p.who[i].name[63] = 0;
     if (p.who[i].ip != from.ip || p.who[i].port != from.port) Learn(p.who[i].name, Addr{p.who[i].ip, p.who[i].port, 0});
   }
   if (p.type == kBusy && g_joinIp && from.ip == g_joinIp && from.port == g_joinPort) g_busy = true;
+  if (p.type == kClose && g_joinIp && g_joinDone && from.ip == g_joinIp && from.port == g_joinPort) g_hostClosed = true;
   if (p.type == kInfo && g_joinIp && !g_joinDone && from.ip == g_joinIp && from.port == g_joinPort) {
     g_joinDone = true;
     // players are told apart by name: two profiles with the same one get a number
@@ -179,6 +325,7 @@ static int __fastcall Intercept(uint8_t *host, void *) {
     }
     Learn(p.name, from);   // not learned above when it had our name
     strcpy_s(g_joinName, p.name);
+    strcpy_s(g_hostName, p.name);
   }
   return 1;
 }
@@ -236,20 +383,58 @@ static void OpenLobby() {
     if (SlotName(i)[0] && !At<void *>(Slot(i), 0x48)) { SlotName(i)[0] = 0; --At<int>(g_exe, 0x153595C); }
 }
 
-// Notices: the game's own dialog, one at a time, in the menus (those of a race wait until it ends; the game's
-// chat feed, exe+0x3E91F0, is drawn neither in the menus nor in the race).
+// Host: sends the players away (each one goes back to a lobby of its own and keeps looking for this room).
+static void CloseRoom() {
+  if (g_joinIp || !g_open) return;
+  g_open = false;
+  log_line("[lan] room closed\r\n");
+  if (!Host()) return;
+  for (int i = 0; i < kSlots; ++i)
+    if (uint8_t *peer = At<uint8_t *>(Slot(i), 0x48)) if (SlotState(i) == 4) Send(kClose, At<Addr>(peer, 0x24));
+}
+
+static void OpenRoom() {
+  if (g_joinIp || g_open) return;
+  g_open = true;
+  log_line("[lan] room open\r\n");
+}
+
+static bool InLobby(const char *name) {
+  uint8_t *lobby = Lobby();
+  const uint32_t count = At<uint32_t>(lobby, 0x5C28);
+  for (uint32_t i = 0; i < count && i < 12; ++i)
+    if (strcmp((char *)At<uint8_t *>(lobby, 0x5BC0 + i * 8) + 0x5F0, name) == 0) return true;
+  return false;
+}
+
+// Notices: a card in the corner (overlay.inc). With the cards turned off, the game's own dialog, one at a time, in
+// the menus (those of a race wait until it ends; the game's chat feed, exe+0x3E91F0, is drawn in neither).
 static std::vector<std::string> g_notices;
 static std::string g_noticeKey;
 static bool g_noticeOpen = false;
 static void __cdecl NoticeClosed(void *, void *, int) { g_noticeOpen = false; }
 
+static std::wstring Wide(const char *s) {
+  wchar_t w[160] = {};
+  if (s) MultiByteToWideChar(CP_UTF8, 0, s, -1, w, 159);
+  return w;
+}
 static void Notice(const char *key, const char *arg) {
   const char *fmt = gfxopt::HookLocalise(key);
   if (!fmt) return;
   char text[160];
   _snprintf_s(text, _TRUNCATE, fmt, arg);
   log_line("[lan] notice: %s\r\n", text);
-  g_notices.push_back(text);
+  if (overlay::g_enabled && overlay::g_wake) {   // a short card in the corner; nothing to confirm
+    overlay::Card c;
+    c.head = Wide(gfxopt::HookLocalise("ID_RL_ONLINE_TITLE"));
+    c.line1 = Wide(text);
+    c.person = true;
+    c.accent = 0xFF3DDC84;
+    overlay::Push(c);
+    return;
+  }
+  g_notices.push_back(text);   // cards turned off: the game's dialog
 }
 
 static void ShowNotices() {
@@ -265,6 +450,8 @@ static void ShowNotices() {
 static void NoticeMembers() {
   static char was[12][64] = {};
   static bool entered = false;
+  static char sided[12][64] = {};
+  static int sides[12] = {};
   uint8_t *lobby = Lobby();
   char now[12][64] = {};
   const uint32_t count = min(At<uint32_t>(lobby, 0x5C28), 12u);
@@ -279,6 +466,48 @@ static void NoticeMembers() {
   for (auto &n : now) if (n[0] && strcmp(n, g_name) && !has(was, n)) Notice("ID_RL_LAN_JOINED", n);
   for (auto &n : was) if (n[0] && strcmp(n, g_name) && !has(now, n)) Notice("ID_RL_LAN_LEFT", n);
   memcpy(was, now, sizeof(was));
+  int side[12] = {};
+  for (uint32_t i = 0; i < count; ++i) {
+    side[i] = SlotOf(Member(i)) >= 6;
+    for (int j = 0; j < 12; ++j)
+      if (now[i][0] && strcmp(sided[j], now[i]) == 0 && sides[j] != side[i])
+        Notice(side[i] ? "ID_RL_LAN_TEAM2" : "ID_RL_LAN_TEAM1", now[i]);
+  }
+  memcpy(sided, now, sizeof(sided));
+  memcpy(sides, side, sizeof(sides));
+}
+
+// The strip at the top of the menus (overlay.inc): who is in the room. Not in an event.
+static int Band(int ms) { return ms < 0 ? ms : ms / 4 * 4 + (ms % 4 > 1 ? 2 : 0); }   // steady numbers: no redraw for a jitter of 1 ms
+
+static void ShowRoom() {
+  overlay::Room room;
+  uint8_t *lobby = Lobby();
+  const uint32_t count = min(At<uint32_t>(lobby, 0x5C28), 12u);
+  if (Racing()) {   // in an event: the worst signal to the others, in a corner
+    int worst = -1;
+    for (uint32_t i = 0; i < count; ++i) {
+      const char *n = (char *)At<uint8_t *>(lobby, 0x5BC0 + i * 8) + 0x5F0;
+      if (strcmp(n, g_name)) worst = max(worst, PingOf(n));
+    }
+    if (count > 1 && worst >= 0) {
+      room.pill = true;
+      room.pillPing = Band(worst);
+      room.pingText = std::to_wstring(Band(worst)) + L" ms";
+    }
+  } else if (g_joinIp || g_open) {
+    const bool in = !g_joinIp || (g_joinDone && count > 1 && InLobby(g_hostName));
+    wchar_t head[64] = {};
+    if (in) _snwprintf_s(head, _TRUNCATE, L"%ls (%u/12)", Wide(gfxopt::HookLocalise("ID_RL_ROOM_PLAYERS")).c_str(), max(count, 1u));
+    else {
+      _snwprintf_s(head, _TRUNCATE, L"%ls", Wide(gfxopt::HookLocalise("ID_RL_ROOM_TITLE")).c_str());
+      room.note = Wide(gfxopt::HookLocalise("ID_RL_ROOM_SEARCH"));
+    }
+    room.head = head;
+    if (in) if (uint8_t *self = MemberNamed(g_name))
+      room.note = Wide(gfxopt::HookLocalise(SlotOf(self) >= 6 ? "ID_RL_ROOM_TEAM2" : "ID_RL_ROOM_TEAM1"));
+  }
+  overlay::SetRoom(room);
 }
 
 static void LogState() {
@@ -303,7 +532,9 @@ static void LogState() {
 static void HookPump(void *handler) {
   uint8_t *host = Host();
   const DWORD now = GetTickCount();
-  if (!host || !Lobby()) { g_truePump(handler); return; }
+  // The room opens at the main menu: the sign-in of the title screen ("Economia offline") drops whoever was in a
+  // room opened before it.
+  if (!host || !Lobby() || !mainmenu::g_seen) { g_truePump(handler); return; }
   static bool started = false;
   if (!started) {
     started = true;
@@ -332,15 +563,36 @@ static void HookPump(void *handler) {
     _snprintf_s(at, _TRUNCATE, "%u.%u.%u.%u", g_joinIp & 255, (g_joinIp >> 8) & 255, (g_joinIp >> 16) & 255, g_joinIp >> 24);
     Notice("ID_RL_LAN_SEARCH", at);
   }
+  // Guest: when the host is gone (it closed the room, or the game left it: backing out of the Custom game page
+  // does that) it goes back to a lobby of its own and looks for the room again.
+  static DWORD alone = 0;
+  const bool gone = g_joinIp && g_joinDone && !g_joinName[0] && !Racing() && !InLobby(g_hostName);
+  if (!gone) alone = 0;
+  else if (!alone) alone = now;
+  if (g_hostClosed || (gone && now - alone > 8000)) {
+    log_line("[lan] %s: looking for the room again\r\n", g_hostClosed ? "the host closed the room" : "the host is gone");
+    g_hostClosed = false;
+    g_joinDone = false;
+    alone = 0;
+    searchFrom = now;
+    searchWait = 300000;
+    OpenLobby();
+  }
   static DWORD lastHello = 0;
   if (now - lastHello > 1000) {
     lastHello = now;
     if (g_joinIp && !g_joinDone) Send(kHello, Addr{g_joinIp, g_joinPort, 0});
     for (int i = 0; i < kSlots; ++i)   // keeps every player told about the others (and any NAT mapping open)
       if (uint8_t *peer = At<uint8_t *>(Slot(i), 0x48)) if (SlotState(i) == 4) {
+        if (!g_joinIp && !g_open) { Send(kClose, At<Addr>(peer, 0x24)); continue; }   // or the guest comes back
         Send(kInfo, At<Addr>(peer, 0x24));
         SendRecord(At<Addr>(peer, 0x24));
+        PingPacket pp = {};
+        pp.magic = kMagic; pp.type = kPing; pp.stamp = Stamp();
+        strncpy_s(pp.name, g_name, _TRUNCATE);
+        SendBytes(&pp, sizeof(pp), At<Addr>(peer, 0x24));
       }
+    if (!g_joinIp && g_open && !Racing()) SendTeams();
   }
   static DWORD tried[kSlots] = {};
   for (int i = 0; i < kSlots; ++i) {
@@ -365,9 +617,11 @@ static void HookPump(void *handler) {
       log_line("[lan] connecting to '%s'\r\n", SlotName(i));
     }
   }
+  Teams();
   ApplyRecords();
   NoticeMembers();
   ShowNotices();
+  ShowRoom();
   LogState();
   g_truePump(handler);
 }
@@ -389,6 +643,76 @@ static uint32_t ParseIp(const char *s, uint16_t *port) {
 }
 
 // ONRUSH_LAN_JOIN=ip[:port] joins that machine's lobby; ONRUSH_LAN_BIND=ip listens on one address only.
+// ---- the setup page's two team lists ------------------------------------------------------------------------
+// exe+0x360F30 fills one row (row 0..5 of the left or right list, so slot = row, +6 on the right). It knows real
+// players only from an online-service session: here it shows the local profile and bots. The room's members are
+// written over it by slot.
+typedef void *(*PFN_Row)(uint8_t *, uint8_t *, int);
+static PFN_Row g_trueRow = nullptr;
+
+// A bot in a row, as the game draws it (exe+0x361173): only needed for the first row once the host left it.
+static void BotRow(uint8_t *page, uint8_t *name, uint8_t *icon, bool right, int index) {
+  uint8_t *setup = At<uint8_t *>(page, 0x2D8);
+  uint8_t *which = ((uint8_t * (*)(void *, int))(g_exe + 0x35A090))(setup, right ? 0xA : 9);
+  uint8_t *team = ((uint8_t * (*)(int))(g_exe + 0x2DA180))((int)At<float>(which, 0x14) + 0xC);
+  char id[64] = {};
+  strncpy_s(id, (const char *)team + 0x48, _TRUNCATE);
+  const uint32_t *roster = ((const uint32_t * (*)(const char *))(g_exe + 0x2DA1A0))(id) + index * 3;
+  uint8_t *driver = ((uint8_t * (*)(uint32_t, uint32_t, uint32_t))(g_exe + 0x2D9820))(roster[0], roster[1], roster[2]);
+  const uint32_t character = At<uint32_t>(((uint8_t * (*)(void *))(g_exe + 0x4B84A0))(driver), 0x48);
+  void *entry = ((void *(*)(uint32_t))(g_exe + 0x2DA3E0))(character);
+  uint8_t image[0x800];
+  ((void (*)(void *))(g_exe + 0x2D4EA0))(image);
+  ((void (*)(void *, void *))(g_exe + 0x34CB20))(image, entry);
+  if (icon) ((void (*)(uint8_t *, void *))(g_exe + 0x376DB0))(icon, image);
+  if (name) ((void (*)(uint8_t *, const char *))(g_exe + 0x1EFEF0))(name, ((const char *(*)(uint8_t *))(g_exe + 0x1627D0))(driver));
+  ((void (*)(void *))(g_exe + 0x2D5BC0))(image);
+}
+
+static void *HookRow(uint8_t *page, uint8_t *row, int index) {
+  void *result = g_trueRow(page, row, index);
+  if (g_joinIp || !g_open || !Lobby() || index < 0 || index > 5) return result;
+  uint8_t *self = MemberNamed(g_name);
+  if (!self) return result;
+  const bool right = At<void *>(row, 0x20) != At<void *>(page, 0x338);
+  const int slot = index + (right ? 6 : 0);
+  uint8_t *member = nullptr;
+  for (uint32_t i = 0, n = Members(); i < n; ++i)
+    if (SlotOf(Member(i)) == slot) member = Member(i);
+  static uint8_t *written[12] = {};   // rows whose level badge we set: cleared when a bot takes them back
+  const bool first = !right && !index;   // where the game always draws the local player
+  if (member == self && first) return result;
+  auto child = [row](const char *n) { return ((uint8_t * (*)(uint8_t *, const char *, uint8_t, uint8_t))(g_exe + 0x1DBC50))(row, n, 1, 1); };
+  auto show = [](uint8_t *el, bool on) { if (el) ((void (*)(uint8_t *, uint8_t))(g_exe + 0x1EF270))(el, on); };
+  auto level = [&](const uint8_t *record) {
+    if (uint8_t *panel = child("PlayerLevelPanel"))
+      ((void (*)(uint8_t *, const uint8_t *, uint8_t, uint8_t))(g_exe + 0x37AEF0))(panel, record, 0, 1);
+  };
+  static const uint8_t blank[kRecordSize] = {};
+  uint8_t *name = child("txt_playerName"), *icon = child("shader_nameplate");
+  if (!member) {
+    if (first) { BotRow(page, name, icon, right, index); show(child("PanelBlackAi"), true); }
+    if (first || written[slot] == row) { level(blank); written[slot] = nullptr; }
+    return result;
+  }
+  const uint8_t *record = member == self && LocalRecord() ? LocalRecord() : member + 0x638;   // our own member has no copy
+  const uint32_t character = *(const uint32_t *)(record + 0x100);
+  if (name) ((void (*)(uint8_t *, const char *))(g_exe + 0x1EFEF0))(name, (const char *)member + 0x5F0);
+  if (character != 0xFFFFFFFF && icon) {
+    void *entry = ((void *(*)(uint32_t))(g_exe + 0x2DA3E0))(character);
+    uint8_t image[0x800];
+    ((void (*)(void *))(g_exe + 0x2D4EA0))(image);
+    ((void (*)(void *, void *))(g_exe + 0x34CB20))(image, entry);
+    ((void (*)(uint8_t *, void *))(g_exe + 0x376DB0))(icon, image);
+    ((void (*)(void *))(g_exe + 0x2D5BC0))(image);
+  }
+  level(record);
+  written[slot] = row;
+  show(child("PanelBlackAi"), false);
+  show(row, true);
+  return result;
+}
+
 static void Install(uint8_t *exe) {
   g_exe = exe;
   if (!strstr(GetCommandLineA(), "-langame")) return;
@@ -404,6 +728,10 @@ static void Install(uint8_t *exe) {
     log_line("[lan] WARNING: unexpected network code; LAN mode not installed\r\n");
     return;
   }
+  g_active = true;
+  static const uint8_t kRow[] = {0x40, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x81, 0xEC, 0x90, 0x06, 0x00, 0x00};
+  if (!mouse::HookAt(exe + 0x360F30, kRow, sizeof(kRow), (void *)&HookRow, (void **)&g_trueRow))
+    log_line("[lan] WARNING: unexpected team list code; it shows bots only\r\n");
   // the game updates the lobby only while it is signed in online (exe+0x2FA50F): always in LAN mode
   static const uint8_t kGate[] = {0x83, 0xF8, 0x01, 0x75, 0x1E, 0x41, 0x80, 0xBE, 0x80, 0x20, 0x00, 0x00, 0x00, 0x74, 0x14};
   static const uint8_t kNop2[] = {0x90, 0x90};
@@ -411,6 +739,14 @@ static void Install(uint8_t *exe) {
   if (memcmp(gate, kGate, sizeof(kGate)) == 0 && gfxopt::WriteCode(gate + 3, kNop2, 2) && gfxopt::WriteCode(gate + 13, kNop2, 2))
     log_line("[lan] lobby runs without the online service\r\n");
   else log_line("[lan] WARNING: unexpected lobby update code\r\n");
+  // The sign-in (with "Economia offline" on, gs_local.inc) renames the network player to the account id
+  // (exe+0x236236, the only caller of exe+0x8A9D0). Players are told apart by name here, so that dropped
+  // everyone from the room: the profile name set by OpenLobby stays.
+  uint8_t *rename = exe + 0x236236;
+  static const uint8_t kNop5[] = {0x90, 0x90, 0x90, 0x90, 0x90};
+  if (rename[0] == 0xE8 && rename + 5 + *(int32_t *)(rename + 1) == exe + 0x8A9D0 && gfxopt::WriteCode(rename, kNop5, 5))
+    log_line("[lan] the sign-in keeps the player name\r\n");
+  else log_line("[lan] WARNING: unexpected sign-in code; the room may drop with the offline economy\r\n");
   if (g_bindIp) {
     void **iat = (void **)(exe + 0xE8FA60);
     DWORD old = 0;
@@ -422,3 +758,6 @@ static void Install(uint8_t *exe) {
   }
 }
 }  // namespace lan
+
+// R3 or F7: the other team (called by PollInput on the press).
+static void LanTeamToggle() { InterlockedExchange(&lan::g_toggle, 1); }
