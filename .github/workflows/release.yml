@@ -51,13 +51,15 @@ jobs:
           $pkg = "rushlauncher-${{ github.ref_name }}"
           New-Item -ItemType Directory -Force "$pkg/scripts/translator" | Out-Null
           Copy-Item bin/RushLauncher.exe, bin/kernelx.dll, bin/combase.dll, bin/EtwPlus.dll, bin/MMDevAPI.dll, bin/d3d12_x.dll $pkg
+          # DLSS (through rl_dlss.dll) and FSR runtimes; their licences are in licenses/
+          Copy-Item bin/rl_dlss.dll, bin/nvngx_dlss.dll, bin/amd_fidelityfx_loader_dx12.dll, bin/amd_fidelityfx_upscaler_dx12.dll $pkg
           # launchers before v0.2.0 (OnRushLauncher.exe) only install an update that has their file name; the copy hands
           # over to RushLauncher.exe and is deleted by it (src/launcher/self_update.inc)
           Copy-Item bin/RushLauncher.exe "$pkg/OnRushLauncher.exe"
           Copy-Item bin/translator "$pkg/translator" -Recurse
           Copy-Item scripts/stage.ps1, scripts/brand_exe.py "$pkg/scripts"
           Copy-Item scripts/translator/* "$pkg/scripts/translator"
-          Copy-Item README.md, LICENSE, THIRD_PARTY.md $pkg
+          Copy-Item README.md, README.en.md, CHANGELOG.md, LICENSE, THIRD_PARTY.md $pkg
           Copy-Item licenses $pkg -Recurse
           Compress-Archive -Path $pkg -DestinationPath "$pkg.zip"
 
