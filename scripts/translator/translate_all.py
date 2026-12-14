@@ -71,12 +71,14 @@ sys.path.insert(0, HERE)
 # 19: variable texture / sampler array indices are marked NonUniformResourceIndex (hlslc.mark_nonuniform), required by
 #    D3D12 when the index differs between lanes (AMD is strict about it).
 # 20: variable sampler array indices are clamped like the texture ones (gcn2hlsl.harden_waterfalls): AMD GPU hang.
-TRANSLATOR_REV = 20
+# 21: sun shadows of vehicles and characters: the shadow tile classification read HTILE (not on PC), so every tile got "no
+#     cascade" (shader_patches.json, 20 CS variants).
+TRANSLATOR_REV = 21
 RETRANSLATE = {2: ('vs', 'tess'), 3: ('vs', 'ps', 'cs'), 4: ('vs', 'ps', 'cs'), 5: ('vs',), 6: ('ps',), 7: ('ps',), 8: (), 9: ('cs',), 10: ('ps', 'cs'),
                11: ('vs', 'ps', 'cs'), 12: ('vs', 'ps', 'cs'), 13: ('vs', 'ps', 'cs'), 14: ('vs', 'ps', 'cs', 'tess'),
                15: ('cs',), 16: ('cs',), 17: ('ps', 'cs'), 18: ('ps', 'cs'),
                19: ('vs', 'ps', 'cs', 'tess'),
-               20: ('vs', 'ps', 'cs', 'tess')}
+               20: ('vs', 'ps', 'cs', 'tess'), 21: ('cs',)}
 
 
 def say(*a):

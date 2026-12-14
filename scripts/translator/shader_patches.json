@@ -379,5 +379,125 @@
   "48facb183ca302a7",
   "68d3fc11f6164e72",
   "bbeca270bcec39dd"
+ ],
+ "66414be1363cd4a7": [
+  [
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  vcc = ex && (asfloat(0u) != asfloat(v3));",
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  v2 = ex ? asuint(0.0) : v2; v3 = ex ? asuint(1.0) : v3;  // no HTILE on PC: every tile spans the whole depth range (sun shadows)\n  vcc = ex && (asfloat(0u) != asfloat(v3));"
+  ]
+ ],
+ "6f36f5a08accc9d1": [
+  [
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  vcc = ex && (asfloat(0u) != asfloat(v3));",
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  v2 = ex ? asuint(0.0) : v2; v3 = ex ? asuint(1.0) : v3;  // no HTILE on PC: every tile spans the whole depth range (sun shadows)\n  vcc = ex && (asfloat(0u) != asfloat(v3));"
+  ]
+ ],
+ "8d88a4bafad16b75": [
+  [
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  vcc = ex && (asfloat(0u) != asfloat(v3));",
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  v2 = ex ? asuint(0.0) : v2; v3 = ex ? asuint(1.0) : v3;  // no HTILE on PC: every tile spans the whole depth range (sun shadows)\n  vcc = ex && (asfloat(0u) != asfloat(v3));"
+  ]
+ ],
+ "9e4c8c43da5cea58": [
+  [
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  vcc = ex && (asfloat(0u) != asfloat(v3));",
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  v2 = ex ? asuint(0.0) : v2; v3 = ex ? asuint(1.0) : v3;  // no HTILE on PC: every tile spans the whole depth range (sun shadows)\n  vcc = ex && (asfloat(0u) != asfloat(v3));"
+  ]
+ ],
+ "c30f061aad5312ed": [
+  [
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  vcc = ex && (asfloat(0u) != asfloat(v3));",
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  v2 = ex ? asuint(0.0) : v2; v3 = ex ? asuint(1.0) : v3;  // no HTILE on PC: every tile spans the whole depth range (sun shadows)\n  vcc = ex && (asfloat(0u) != asfloat(v3));"
+  ]
+ ],
+ "0b05454282e9d956": [
+  [
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  vcc = ex && (asfloat(0u) != asfloat(v3));",
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  v2 = ex ? asuint(0.0) : v2; v3 = ex ? asuint(1.0) : v3;  // no HTILE on PC: every tile spans the whole depth range (sun shadows)\n  vcc = ex && (asfloat(0u) != asfloat(v3));"
+  ]
+ ],
+ "0ba65d0e0281984d": [
+  [
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  vcc = ex && (asfloat(0u) != asfloat(v3));",
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  v2 = ex ? asuint(0.0) : v2; v3 = ex ? asuint(1.0) : v3;  // no HTILE on PC: every tile spans the whole depth range (sun shadows)\n  vcc = ex && (asfloat(0u) != asfloat(v3));"
+  ]
+ ],
+ "0bfb411921fd2230": [
+  [
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  vcc = ex && (asfloat(0u) != asfloat(v3));",
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  v2 = ex ? asuint(0.0) : v2; v3 = ex ? asuint(1.0) : v3;  // no HTILE on PC: every tile spans the whole depth range (sun shadows)\n  vcc = ex && (asfloat(0u) != asfloat(v3));"
+  ]
+ ],
+ "1613fbd0c79d7fa5": [
+  [
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  vcc = ex && (asfloat(0u) != asfloat(v3));",
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  v2 = ex ? asuint(0.0) : v2; v3 = ex ? asuint(1.0) : v3;  // no HTILE on PC: every tile spans the whole depth range (sun shadows)\n  vcc = ex && (asfloat(0u) != asfloat(v3));"
+  ]
+ ],
+ "21ea63f208183889": [
+  [
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  vcc = ex && (asfloat(0u) != asfloat(v3));",
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  v2 = ex ? asuint(0.0) : v2; v3 = ex ? asuint(1.0) : v3;  // no HTILE on PC: every tile spans the whole depth range (sun shadows)\n  vcc = ex && (asfloat(0u) != asfloat(v3));"
+  ]
+ ],
+ "37425c64f7c722b0": [
+  [
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  vcc = ex && (asfloat(0u) != asfloat(v3));",
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  v2 = ex ? asuint(0.0) : v2; v3 = ex ? asuint(1.0) : v3;  // no HTILE on PC: every tile spans the whole depth range (sun shadows)\n  vcc = ex && (asfloat(0u) != asfloat(v3));"
+  ]
+ ],
+ "453864e99cb9d930": [
+  [
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  vcc = ex && (asfloat(0u) != asfloat(v3));",
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  v2 = ex ? asuint(0.0) : v2; v3 = ex ? asuint(1.0) : v3;  // no HTILE on PC: every tile spans the whole depth range (sun shadows)\n  vcc = ex && (asfloat(0u) != asfloat(v3));"
+  ]
+ ],
+ "4b2e067d719cabd4": [
+  [
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  vcc = ex && (asfloat(0u) != asfloat(v3));",
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  v2 = ex ? asuint(0.0) : v2; v3 = ex ? asuint(1.0) : v3;  // no HTILE on PC: every tile spans the whole depth range (sun shadows)\n  vcc = ex && (asfloat(0u) != asfloat(v3));"
+  ]
+ ],
+ "5b58c5a7fa2ab6a0": [
+  [
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  vcc = ex && (asfloat(0u) != asfloat(v3));",
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  v2 = ex ? asuint(0.0) : v2; v3 = ex ? asuint(1.0) : v3;  // no HTILE on PC: every tile spans the whole depth range (sun shadows)\n  vcc = ex && (asfloat(0u) != asfloat(v3));"
+  ]
+ ],
+ "7b1bd89f85e481f6": [
+  [
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  vcc = ex && (asfloat(0u) != asfloat(v3));",
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  v2 = ex ? asuint(0.0) : v2; v3 = ex ? asuint(1.0) : v3;  // no HTILE on PC: every tile spans the whole depth range (sun shadows)\n  vcc = ex && (asfloat(0u) != asfloat(v3));"
+  ]
+ ],
+ "8e6d0672f72341d4": [
+  [
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  vcc = ex && (asfloat(0u) != asfloat(v3));",
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  v2 = ex ? asuint(0.0) : v2; v3 = ex ? asuint(1.0) : v3;  // no HTILE on PC: every tile spans the whole depth range (sun shadows)\n  vcc = ex && (asfloat(0u) != asfloat(v3));"
+  ]
+ ],
+ "90671b440d99bc0c": [
+  [
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  vcc = ex && (asfloat(0u) != asfloat(v3));",
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  v2 = ex ? asuint(0.0) : v2; v3 = ex ? asuint(1.0) : v3;  // no HTILE on PC: every tile spans the whole depth range (sun shadows)\n  vcc = ex && (asfloat(0u) != asfloat(v3));"
+  ]
+ ],
+ "9ad35ec8362b0880": [
+  [
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  vcc = ex && (asfloat(0u) != asfloat(v3));",
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  v2 = ex ? asuint(0.0) : v2; v3 = ex ? asuint(1.0) : v3;  // no HTILE on PC: every tile spans the whole depth range (sun shadows)\n  vcc = ex && (asfloat(0u) != asfloat(v3));"
+  ]
+ ],
+ "a6f1065bf3c863ce": [
+  [
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  vcc = ex && (asfloat(0u) != asfloat(v3));",
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  v2 = ex ? asuint(0.0) : v2; v3 = ex ? asuint(1.0) : v3;  // no HTILE on PC: every tile spans the whole depth range (sun shadows)\n  vcc = ex && (asfloat(0u) != asfloat(v3));"
+  ]
+ ],
+ "b17160858b3fa355": [
+  [
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  vcc = ex && (asfloat(0u) != asfloat(v3));",
+   "1u].d[((t4 + 0u) / 4u) % 1u] = v3;\n  v2 = ex ? asuint(0.0) : v2; v3 = ex ? asuint(1.0) : v3;  // no HTILE on PC: every tile spans the whole depth range (sun shadows)\n  vcc = ex && (asfloat(0u) != asfloat(v3));"
+  ]
  ]
 }
