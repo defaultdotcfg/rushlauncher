@@ -85,6 +85,8 @@ The game also gains **hood** and **cockpit** cameras, **Voices and text**, **Pla
 
 ### Playing with Friends
 
+> **Note:** online play is **experimental**, and hosting straight through your router can be unstable: every provider and country has its own port restrictions. For most players the easiest way is **Radmin VPN** (free, no player limit): everyone joins the same Radmin network and the room shows up as a local network. Once connected to Radmin, **you do not need to turn on "Open the port on the router"**; that option is only for players who host by themselves and know their provider blocks nothing. Expect crashes and disconnections while the problems are fixed one by one.
+
 In the launcher's **Online** tab, turn on **Play online**. In the game, the **Quick Match** card on the Play screen creates a room or joins one on your network; the host waits for the friends and starts the race. Over the internet, the host picks **Copy my IP** in the room menu and sends it to friends, who copy it and pick **Join by the copied IP** in the Quick Match menu (the host's UDP port 1337 must be open). Each player picks a team with **R3** or **F7**.
 
 Over the internet, the host's router must forward **UDP port 1337**: tick **Open the port on the router** (UPnP) or forward it there. If the room does not work through your router, use **Radmin VPN** (or another virtual network such as ZeroTier): everyone joins the same network and the room shows up as a local one. The connection goes straight between the PCs, so players can see each other's IP address.

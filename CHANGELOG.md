@@ -13,6 +13,9 @@
 - **Cabeçalho e rodapé do menu principal** voltam a aparecer com **Pular intro** ligado.
 - **Capturas (F11):** agora ficam na pasta `capturas`, e o botão **Apagar capturas** (Ver log) libera o espaço, já que cada uma pesa bastante.
 
+### Online
+- **Aviso:** o online é um recurso **experimental**, e hospedar direto pelo roteador pode ser instável (cada provedor tem restrições de porta próprias). Para a maioria dos jogadores, o mais fácil é o **Radmin VPN** (gratuito, sem limite de jogadores): conectado a ele, **não precisa ligar "Abrir a porta no roteador"**. Podem acontecer travamentos e desconexões enquanto os problemas são corrigidos.
+
 ### Agradecimentos
 - Quem enviou relatórios e capturas depois das corridas; eles apontaram onde o jogo fechava.
 

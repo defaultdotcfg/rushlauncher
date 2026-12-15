@@ -83,6 +83,8 @@ O jogo também ganhou as câmeras de **capô** e **cockpit**, as páginas **Voze
 
 ### Jogar com amigos
 
+> **Aviso:** o online é um recurso **experimental**, e hospedar a partida direto pelo roteador pode ser instável: cada provedor e cada país tem restrições próprias de porta. Para a maioria dos jogadores, o mais fácil é o **Radmin VPN** (gratuito, sem limite de jogadores): todos entram na mesma rede do Radmin e a sala aparece como rede local. Conectado ao Radmin, **não precisa ligar "Abrir a porta no roteador"**; essa opção é só para quem hospeda sozinho e sabe que o provedor não bloqueia nada. Podem acontecer travamentos e desconexões enquanto os problemas são corrigidos um por um.
+
 Na aba **Online** do launcher, ligue **Jogar online**. No jogo, o cartão **Jogo rápido** da tela Jogar cria uma sala ou entra em uma da sua rede; o anfitrião espera os amigos e começa a corrida. Pela internet, o anfitrião escolhe **Copiar meu IP** no menu da sala e envia aos amigos, que o copiam e escolhem **Entrar pelo IP copiado** no menu do Jogo rápido (a porta UDP 1337 do anfitrião precisa estar aberta). Cada jogador escolhe o time com **R3** ou **F7**.
 
 Pela internet, o roteador do anfitrião precisa liberar a porta **UDP 1337**: marque **Abrir a porta no roteador** (UPnP) ou libere por lá. Se a sala não funcionar pelo roteador/modem, use o **Radmin VPN** (ou outra rede virtual, como ZeroTier): todos entram na mesma rede e a sala aparece como se fosse local. A conexão é direta entre os PCs, então os jogadores podem ver o endereço IP uns dos outros.
