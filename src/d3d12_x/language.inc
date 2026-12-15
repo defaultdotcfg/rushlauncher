@@ -7,6 +7,8 @@
 // (exe+0x22E430) and the time formats (exe+0x22E420 date, exe+0x22E4F0 the eight ID_TIME_* strings).
 // Changing the language redoes exactly those steps with the new locale; the previous database stays
 // loaded (texts already handed out keep pointing into it), screens built afterwards use the new one.
+namespace ach { static void LangChanged(); }   // achievements.inc
+
 namespace lang {
 
 static const wchar_t *const kLocale[] = {L"en-US", L"pt-BR", L"es-ES", L"fr-FR", L"de-DE", L"it-IT", L"pl-PL"};
@@ -66,6 +68,7 @@ static void OnText(float value, int) {
   SetEnvironmentVariableW(L"ONRUSH_TEXT_LANG", kLocale[v]);
   gfxopt::s_lang = -1;
   bool ok = ReloadTexts();
+  ach::LangChanged();
   if (gfxopt::g_ini[0]) WritePrivateProfileStringW(L"Language", L"Text", kLocale[v], gfxopt::g_ini);
   log_line("[lang] text language -> %ls (%s)\r\n", kLocale[v], ok ? "reloaded" : "RELOAD FAILED");
 }
@@ -128,7 +131,6 @@ static void OnVoice(float value, int) {
 // with the gameplay rows (exe+0x3550A4).
 static const uint32_t kPageId = 8;
 static const size_t kPageSize = 0x38;
-static const char *g_pageNames[9] = {};
 
 static uint8_t *FindPage(uint8_t *screen, uint32_t id) {
   uint8_t *d = *(uint8_t **)(screen + 0x2E0);

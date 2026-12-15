@@ -382,6 +382,13 @@ static void LogD3D12Failure(ID3D12Device *pDevice, const char *opName,
     log_line("  -> pDevice->GetDeviceRemovedReason() = 0x%08lX\r\n",
              (unsigned long)reason);
   }
+  if (hr == E_OUTOFMEMORY) {   // tell RAM / commit limit apart from video memory in a user's report
+    MEMORYSTATUSEX ms = { sizeof(ms) };
+    if (GlobalMemoryStatusEx(&ms))
+      log_line("  -> memory: RAM free %llu of %llu MB, commit free %llu of %llu MB, process address space free %llu MB\r\n",
+               ms.ullAvailPhys >> 20, ms.ullTotalPhys >> 20, ms.ullAvailPageFile >> 20, ms.ullTotalPageFile >> 20,
+               ms.ullAvailVirtual >> 20);
+  }
   FlushD3D12InfoQueue(opName);
 }
 
@@ -1813,32 +1820,6 @@ static MockCoreApplicationView g_mockAppView;
 //   8 get_MainView(view**). Asked for after the EULA is accepted (exe+0x4F651A).
 static const GUID IID_ICoreImmersiveApplicationEra =
     {0x1ada0e3e, 0xe4a2, 0x4123, {0xb4, 0x51, 0xdc, 0x96, 0xbf, 0x80, 0x04, 0x19}};
-
-class MockAppViewVector : public IInspectable {  // IVectorView<CoreApplicationView> with one element
-public:
-  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **ppv) override { if (!ppv) return E_POINTER; *ppv = this; return S_OK; }
-  ULONG STDMETHODCALLTYPE AddRef() override { return 2; }
-  ULONG STDMETHODCALLTYPE Release() override { return 1; }
-  HRESULT STDMETHODCALLTYPE GetIids(ULONG *c, IID **i) override { if (c) *c = 0; if (i) *i = nullptr; return S_OK; }
-  HRESULT STDMETHODCALLTYPE GetRuntimeClassName(HSTRING *n) override { if (n) *n = nullptr; return S_OK; }
-  HRESULT STDMETHODCALLTYPE GetTrustLevel(TrustLevel *l) override { if (l) *l = BaseTrust; return S_OK; }
-  virtual HRESULT STDMETHODCALLTYPE GetAt(UINT32 index, void **item) {
-    if (!item) return E_POINTER;
-    if (index != 0) { *item = nullptr; return E_BOUNDS; }
-    *item = static_cast<ICoreApplicationViewEra *>(&g_mockAppView); return S_OK;
-  }
-  virtual HRESULT STDMETHODCALLTYPE get_Size(UINT32 *size) { if (!size) return E_POINTER; *size = 1; return S_OK; }
-  virtual HRESULT STDMETHODCALLTYPE IndexOf(void *value, UINT32 *index, boolean *found) {
-    bool f = value == static_cast<ICoreApplicationViewEra *>(&g_mockAppView);
-    if (index) *index = 0; if (found) *found = f; return S_OK;
-  }
-  virtual HRESULT STDMETHODCALLTYPE GetMany(UINT32 start, UINT32 cap, void **items, UINT32 *actual) {
-    UINT32 n = 0;
-    if (start == 0 && cap > 0 && items) { items[0] = static_cast<ICoreApplicationViewEra *>(&g_mockAppView); n = 1; }
-    if (actual) *actual = n; return S_OK;
-  }
-};
-static MockAppViewVector g_mockAppViewVector;
 
 class MockCoreImmersiveApplication : public IInspectable {
 public:
@@ -7532,6 +7513,57 @@ static void PatchStartGridWait2E22B0(HMODULE hExe) {
   FlushInstructionCache(GetCurrentProcess(), site, 5);
   log_line("[race] exe+0x308090 guarded (waits for the start grid, crash at +0x3082D9)\r\n");
 }
+// exe+0x144DF0 runs one job of the worker threads: body = job->[0x80], result = body->vtbl[1](body), then
+// hands the result to the job's completion. When a race ends, render jobs still walk objects the game has
+// already destroyed (crashes seen at exe+0x13CCAC, +0x146450, +0x14987B and +0x17D535). A job that faults
+// is dropped, and completion is still signalled so nothing waits for it. ONRUSH_NO_JOB_GUARD=1 disables.
+typedef void *(__fastcall *PFN_JobBody)(void *);
+static int JobFaultFilter(EXCEPTION_POINTERS *ep, void **at) {
+  *at = ep->ExceptionRecord->ExceptionAddress;
+  if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
+  // only the game's own code: a fault inside the driver or the port must stay visible
+  HMODULE mod = nullptr;
+  GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)*at, &mod);
+  return mod == GetModuleHandleW(nullptr) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH;
+}
+static void *__fastcall RunJobGuarded(uint8_t *job) {
+  void *body = *(void **)(job + 0x80);
+  const PFN_JobBody fn = (*(PFN_JobBody **)body)[1];
+  // Most bodies return a fixed offset from themselves; remember it per function so a dropped job can answer the same.
+  static void *volatile s_fn[512];
+  static volatile intptr_t s_delta[512];
+  const size_t h = ((uintptr_t)fn >> 4) % 512;
+  void *at = nullptr;
+  __try {
+    void *r = fn(body);
+    const intptr_t d = (intptr_t)r - (intptr_t)body;
+    if (s_fn[h] != (void *)fn && d >= 0 && d < 0x100) { s_delta[h] = d; s_fn[h] = (void *)fn; }
+    return r;
+  } __except (JobFaultFilter(GetExceptionInformation(), &at)) {
+    static volatile LONG s_dropped = 0;
+    const LONG n = InterlockedIncrement(&s_dropped);
+    if (n <= 20 || (n % 100) == 0)
+      log_line("[job-guard] job dropped after a bad read at exe+0x%llX (%ld so far)\r\n",
+               (unsigned long long)((uint8_t *)at - (uint8_t *)GetModuleHandleW(nullptr)), (long)n);
+    return s_fn[h] == (void *)fn ? (void *)((uint8_t *)body + s_delta[h]) : body;
+  }
+}
+static void PatchJobGuard144DF0(HMODULE hExe) {
+  char off[4];
+  if (GetEnvironmentVariableA("ONRUSH_NO_JOB_GUARD", off, sizeof(off))) return;
+  uint8_t *site = (uint8_t *)hExe + 0x144DFD;
+  static const uint8_t kExpect[13] = { 0x48, 0x8B, 0x89, 0x80, 0x00, 0x00, 0x00, 0x48, 0x8B, 0x01, 0xFF, 0x50, 0x08 };
+  if (memcmp(site, kExpect, sizeof(kExpect)) != 0) { log_line("[job-guard] exe+0x144DFD bytes differ; not patched\r\n"); return; }
+  uint8_t call[13] = { 0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xD0, 0x90 };       // mov rax, fn; call rax; nop (rcx = job)
+  uint64_t fn = (uint64_t)&RunJobGuarded;
+  memcpy(call + 2, &fn, 8);
+  DWORD old = 0;
+  if (!VirtualProtect(site, sizeof(call), PAGE_EXECUTE_READWRITE, &old)) return;
+  memcpy(site, call, sizeof(call));
+  VirtualProtect(site, sizeof(call), old, &old);
+  FlushInstructionCache(GetCurrentProcess(), site, sizeof(call));
+  log_line("[job-guard] exe+0x144DF0 guarded (a job that reads a destroyed object is dropped)\r\n");
+}
 // exe+0xFA730 asks the user manager (vtable +0xA0) for a user's slot and reads table[slot]
 // without checking for -1 ("not found"); right after the title screen sign-in this read
 // went 16 GB past the table (crash at exe+0xF2C53). A -1 slot now takes the function's own
@@ -7849,6 +7881,7 @@ static void PatchAllocThunk(HMODULE hExe) {
   PatchLoadRace207210(hExe);
   PatchUserSlotF2C20(hExe);
   PatchNullGuard1E40C0(hExe);
+  PatchJobGuard144DF0(hExe);
   PatchBadTransformIndexFD7E0(hExe);
   PatchStartGridWait2E22B0(hExe);
   PatchHubWidgetNull36EC48(hExe);
@@ -8086,32 +8119,17 @@ static void PatchAllocThunk(HMODULE hExe) {
     }
   }
 
-  // 11c. Launcher option "Pular introdução" (ONRUSH_SKIP_INTRO=1 / -skipintro): the persistent phase
-  // (exe+0x2F98C0) asks for IntroVideoPhaseConfig (Codemasters logo + intro video) as the first phase.
-  // Point that `lea rax,[rip+d]` at StartScreenPhaseConfig instead, so the legal screen goes straight
-  // to the title. ONRUSH_SKIP_INTRO_PATCH=0 keeps the original first phase (A is still auto-pressed).
+  // 11c. Launcher option "Pular introdução" (ONRUSH_SKIP_INTRO=1 / -skipintro): no minimum time on the legal screen.
+  // The videos themselves are skipped by pressing A during IntroVideoPhase (see the input code). The first phase
+  // must stay IntroVideoPhase: starting at StartScreenPhase left the menus without their header and footer
+  // (screen title, player card, button prompts, currency).
   {
     const wchar_t *cl = GetCommandLineW();
-    char si[8] = {}, sp[8] = {};
+    char si[8] = {};
     DWORD sn = GetEnvironmentVariableA("ONRUSH_SKIP_INTRO", si, sizeof(si));
     bool on = (sn > 0 && sn < sizeof(si) && si[0] != '0') || (cl && wcsstr(cl, L"-skipintro"));
-    DWORD pn = GetEnvironmentVariableA("ONRUSH_SKIP_INTRO_PATCH", sp, sizeof(sp));
-    if (pn > 0 && sp[0] == '0') on = false;
     if (on) {
       uint8_t *b = (uint8_t *)hExe;
-      const uintptr_t site = 0x2F9972, introCfg = 0x142C0F0, titleCfg = 0x142C350;
-      int32_t d0 = (int32_t)((intptr_t)introCfg - (intptr_t)(site + 7));
-      if (b[site] == 0x48 && b[site + 1] == 0x8D && b[site + 2] == 0x05 && memcmp(b + site + 3, &d0, 4) == 0) {
-        int32_t d1 = (int32_t)((intptr_t)titleCfg - (intptr_t)(site + 7));
-        DWORD op = 0;
-        if (VirtualProtect(b + site + 3, 4, PAGE_EXECUTE_READWRITE, &op)) {
-          memcpy(b + site + 3, &d1, 4); VirtualProtect(b + site + 3, 4, op, &op);
-          FlushInstructionCache(GetCurrentProcess(), b + site, 7);
-          log_line("[d3d12_x] Skip intro: first phase IntroVideoPhase -> StartScreenPhase (+0x2F9972)\r\n");
-        }
-      } else {
-        log_line("[d3d12_x] WARNING: skip-intro first-phase patch not applied (bytes differ)\r\n");
-      }
       // The legal screen (boot image) stays up for at least 3.1 s: exe+0x21C695 builds the deadline as
       // now + 1000000 * 3.1 us and loops until it passes AND the boot is done. "mov eax,1000000" ->
       // "mov eax,0" keeps only the real loading wait.
@@ -8299,32 +8317,6 @@ static bool TryGetModuleRva(HMODULE hMod, const void *addr, uintptr_t *outRva) {
     return true;
   }
   return false;
-}
-
-static bool IsHeapShaderVisible(ID3D12DescriptorHeap *pHeap) {
-  if (!pHeap) {
-    log_line("[d3d12_x] IsHeapShaderVisible: pHeap is nullptr, assuming NOT "
-             "shader-visible\r\n");
-    return false;
-  }
-
-  AcquireSRWLockShared(&g_HeapDescLock);
-  auto it = g_HeapDescMap.find(pHeap);
-  bool found = (it != g_HeapDescMap.end());
-  D3D12_DESCRIPTOR_HEAP_DESC desc = {};
-  if (found) {
-    desc = it->second;
-  }
-  ReleaseSRWLockShared(&g_HeapDescLock);
-
-  if (!found) {
-    log_line("[d3d12_x] IsHeapShaderVisible: unknown heap %p (description not "
-             "recorded), assuming NOT shader-visible\r\n",
-             pHeap);
-    return false;
-  }
-
-  return (desc.Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) != 0;
 }
 
 static uint64_t STDMETHODCALLTYPE
@@ -9588,6 +9580,20 @@ static void STDMETHODCALLTYPE HookedCreateRenderTargetView(
 struct PlacedBufInfo { ID3D12Resource *res; void *cpu; UINT64 size; D3D12_GPU_VIRTUAL_ADDRESS va; bool upload; };
 static PlacedBufInfo g_placedBufs[20000];
 static volatile LONG g_placedBufCount = 0;
+// A destroyed buffer must leave the table: lookups by GPU address would otherwise hand out a dead resource
+// (the FSR / DLSS jitter probe copies from what it finds). Size 0 keeps the slot from matching any address.
+static void CALLBACK ForgetPlacedBuf(void *data) {
+  PlacedBufInfo &q = g_placedBufs[(size_t)data];
+  q.size = 0; q.va = 0; q.res = nullptr;
+}
+static void WatchPlacedBuf(ID3D12Resource *r, LONG ix) {
+  ID3DDestructionNotifier *n = nullptr;
+  UINT id = 0;
+  if (SUCCEEDED(r->QueryInterface(__uuidof(ID3DDestructionNotifier), (void **)&n)) && n) {
+    n->RegisterDestructionCallback(&ForgetPlacedBuf, (void *)(size_t)ix, &id);
+    n->Release();
+  }
+}
 struct CbvProbe { ID3D12Resource* res; UINT64 off; UINT64 avail; UINT draw; int param; };
 static CbvProbe g_cbvProbe[24]; static volatile LONG g_cbvProbeCount = 0;
 struct GeoProbe { ID3D12Resource* res; UINT64 off; UINT64 avail; UINT draw; int kind; UINT stride; };
@@ -9833,6 +9839,7 @@ static HRESULT STDMETHODCALLTYPE HookedCreatePlacedResourceX(
         if (ix < 20000) {
           ID3D12Resource *r = (ID3D12Resource *)*ppvResource;
           g_placedBufs[ix] = { r, pHeapOrAddress, cleanDesc.Width, r->GetGPUVirtualAddress(), heapProps.Type == D3D12_HEAP_TYPE_UPLOAD };
+          WatchPlacedBuf(r, ix);
         }
       }
       if (isStaging36 && g_NumStagingBuffers36 < 8) {
@@ -10224,6 +10231,7 @@ HookedExecuteCommandLists(ID3D12CommandQueue *pQueue, UINT NumCommandLists,
   void *caller = _ReturnAddress();
   HMODULE hExe = GetModuleHandleW(nullptr);
   uintptr_t rva = (hExe && caller >= hExe) ? ((uintptr_t)caller - (uintptr_t)hExe) : 0;
+  InstGuardSubmit(ppCommandLists, NumCommandLists);
   static volatile LONG s_execLog = 0;
   if (InterlockedIncrement(&s_execLog) <= 200)
   log_line("[d3d12_x] CommandQueue::ExecuteCommandLists(pQueue=%p, NumLists=%u, ppLists=%p) caller=game+0x%llX\r\n",
@@ -12006,13 +12014,10 @@ static void DumpBackBufferDiagnostic(ID3D12Resource *pResource, UINT frame, cons
              minR, minG, minB, minA, maxR, maxG, maxB, maxA, centerPixel);
 
     char bmpPath[MAX_PATH];
-    sprintf_s(bmpPath, sizeof(bmpPath), "dist_game\\frame_%u_%s.bmp", frame, tag);
+    CreateDirectoryA("capturas", nullptr);   // its own folder, so the launcher (or the player) can delete them all
+    sprintf_s(bmpPath, sizeof(bmpPath), "capturas\\frame_%u_%s.bmp", frame, tag);
     FILE *fp = nullptr;
     fopen_s(&fp, bmpPath, "wb");
-    if (!fp) {
-      sprintf_s(bmpPath, sizeof(bmpPath), "frame_%u_%s.bmp", frame, tag);
-      fopen_s(&fp, bmpPath, "wb");
-    }
     if (fp) {
       DiagnosticBMPHeader hdr = {};
       hdr.bfType = 0x4D42;
@@ -13282,7 +13287,7 @@ EXTERN_C HRESULT WINAPI OnRushDXGIXPresentArray(
                  (long)n, (long)uploads, (long)withData, (unsigned long long)bytesData, (long)allZero, (long)bad);
         for (LONG i = 0; i < n; ++i) {
           PlacedBufInfo &pb = g_placedBufs[i];
-          if (!pb.upload) continue;
+          if (!pb.upload || !pb.res) continue;
           void *mp = nullptr; D3D12_RANGE rr = { 0, 0 };
           if (SUCCEEDED(pb.res->Map(0, &rr, &mp)) && mp) {
             size_t chk = (size_t)(pb.size < 65536 ? pb.size : 65536); size_t nzb = 0; const uint8_t *c = (const uint8_t *)mp;

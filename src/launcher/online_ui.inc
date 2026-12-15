@@ -41,13 +41,6 @@ static const wchar_t *kOnlineStr[N_STR_COUNT][3] = {
 static const wchar_t *NT(OnlineStr s) { return kOnlineStr[s][g_uiLang]; }
 
 struct LanAddr { DWORD ip, broadcast; std::wstring name; };   // network byte order
-static std::vector<LanAddr> g_onAddrs;
-
-static bool OnStartSockets()
-{
-    static bool s_ok = [] { WSADATA d; return WSAStartup(MAKEWORD(2, 2), &d) == 0; }();
-    return s_ok;
-}
 
 // The IPv4 addresses of this PC, the ones with a gateway (the real network) first.
 static std::vector<LanAddr> OnLocalAddresses()

@@ -856,6 +856,78 @@ static void STDMETHODCALLTYPE BridgeCmdList_Dispatch(
 
 static inline void ListEnsureState(BridgeCommandList* self, ID3D12Resource* res, D3D12_RESOURCE_STATES need);
 static inline D3D12_RESOURCE_STATES ListCurrentState(BridgeCommandList* self, ID3D12Resource* res);
+// Instance-record guard (the black planes after a race, issues #18/#19). The game uploads 136-byte instance records
+// (two 3x4 matrices first) into a 65536-record buffer. After a race some records of a leftover vehicle reach the upload
+// buffer with garbage in place of the matrices (pointers, infinities), and their vertices cover the whole screen on
+// every other frame. Records with impossible matrix values get both matrices zeroed, so that part is not drawn.
+// The copy is remembered when recorded and checked at submit, when the game has finished writing the data.
+// ONRUSH_NO_INST_GUARD=1 disables.
+static const UINT kInstRecord = 136, kInstMatrixBytes = 96;
+static const UINT64 kInstBufferBytes = 65536ull * kInstRecord;
+struct InstCopy { void* list; ID3D12Resource* src; UINT64 off, bytes; };
+static InstCopy g_instCopy[256];
+static int g_instCopyN = 0;
+static SRWLOCK g_instCopyLock = SRWLOCK_INIT;
+
+static bool InstFloatImpossible(uint32_t u) {
+    const uint32_t m = u & 0x7FFFFFFFu;
+    if (m == 0) return false;
+    float f; memcpy(&f, &m, 4);
+    return !(f >= 1e-30f && f <= 1e7f);   // also true for infinities and NaN
+}
+
+static void InstGuardRemember(void* list, ID3D12Resource* dst, UINT64 dstOff, ID3D12Resource* src, UINT64 srcOff, UINT64 bytes) {
+    static const bool s_off = GetEnvironmentVariableA("ONRUSH_NO_INST_GUARD", nullptr, 0) > 0;
+    if (s_off || !dst || !src || !bytes || bytes % kInstRecord || dstOff % kInstRecord || bytes > kInstBufferBytes) return;
+    const D3D12_RESOURCE_DESC d = dst->GetDesc();
+    if (d.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || d.Width != kInstBufferBytes) return;
+    AcquireSRWLockExclusive(&g_instCopyLock);
+    if (g_instCopyN == 256) { memmove(g_instCopy, g_instCopy + 1, sizeof(InstCopy) * 255); --g_instCopyN; }
+    g_instCopy[g_instCopyN++] = { list, src, srcOff, bytes };
+    ReleaseSRWLockExclusive(&g_instCopyLock);
+}
+
+static void InstGuardCheck(const InstCopy& c) {
+    uint8_t* base = nullptr;
+    if (FAILED(c.src->Map(0, nullptr, (void**)&base)) || !base) return;   // not CPU visible: not the game's upload
+    static uint8_t* s_tmp = (uint8_t*)_aligned_malloc((size_t)kInstBufferBytes + 32, 16);
+    __try {
+        // upload memory is write-combined: read it with streaming loads
+        const uintptr_t first = (uintptr_t)(base + c.off), aligned = first & ~(uintptr_t)15;
+        const size_t lead = first - aligned, total = (lead + (size_t)c.bytes + 15) & ~(size_t)15;
+        _mm_mfence();
+        for (size_t i = 0; i < total; i += 16)
+            _mm_store_si128((__m128i*)(s_tmp + i), _mm_stream_load_si128((__m128i*)(aligned + i)));
+        int bad = 0;
+        for (UINT64 r = 0; r < c.bytes; r += kInstRecord) {
+            const uint32_t* w = (const uint32_t*)(s_tmp + lead + r);
+            for (UINT k = 0; k < kInstMatrixBytes / 4; ++k)
+                if (InstFloatImpossible(w[k])) { memset(base + c.off + r, 0, kInstMatrixBytes); ++bad; break; }
+        }
+        if (bad) {
+            static volatile LONG s_n = 0, s_total = 0; extern volatile LONG g_rtLogFrame;
+            const LONG t = InterlockedExchangeAdd(&s_total, bad) + bad, n = InterlockedIncrement(&s_n);
+            if (n <= 20 || (n % 600) == 0)
+                log_line("[inst-guard] frame %ld: %d record(s) with garbage matrices not drawn (total %ld)\r\n", (long)g_rtLogFrame, bad, (long)t);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    c.src->Unmap(0, nullptr);
+}
+
+// Called before ExecuteCommandLists reaches the GPU.
+static void InstGuardSubmit(ID3D12CommandList* const* lists, UINT count) {
+    if (!g_instCopyN || !lists) return;
+    AcquireSRWLockExclusive(&g_instCopyLock);
+    int kept = 0;
+    for (int i = 0; i < g_instCopyN; ++i) {
+        bool submitted = false;
+        for (UINT l = 0; l < count && !submitted; ++l) submitted = (void*)lists[l] == g_instCopy[i].list;
+        if (submitted) InstGuardCheck(g_instCopy[i]); else g_instCopy[kept++] = g_instCopy[i];
+    }
+    g_instCopyN = kept;
+    ReleaseSRWLockExclusive(&g_instCopyLock);
+}
+
 static void STDMETHODCALLTYPE BridgeCmdList_CopyBufferRegion(
     BridgeCommandList* self,
     ID3D12Resource* pDstBuffer,
@@ -882,6 +954,7 @@ static void STDMETHODCALLTYPE BridgeCmdList_CopyBufferRegion(
         log_line("[cbr-upload] GPU copy INTO upload buffer dst=%p+%llu src=%p+%llu n=%llu\r\n", (void*)pDstBuffer, (unsigned long long)DstOffset, (void*)pSrcBuffer, (unsigned long long)SrcOffset, (unsigned long long)NumBytes); }
     { static const bool s_logAll = GetEnvironmentVariableA("ONRUSH_LOG_DISPATCH", nullptr, 0) > 0; static volatile LONG s_n = 0;
       if (s_logAll && InterlockedIncrement(&s_n) <= 3000) log_line("[cbr] dst=%p+%llu src=%p+%llu n=%llu\n", (void*)pDstBuffer, (unsigned long long)DstOffset, (void*)pSrcBuffer, (unsigned long long)SrcOffset, (unsigned long long)NumBytes); }
+    InstGuardRemember(self, pDstBuffer, DstOffset, pSrcBuffer, SrcOffset, NumBytes);
     if (self && self->m_pRealCmdList)
     {
         // The game copies UAV hidden counters in/out of their counter resource with CopyBufferRegion
@@ -1375,6 +1448,17 @@ static UINT STDMETHODCALLTYPE BridgeCmdList_ResourceBarrier(
 
             // Drop no-op transitions (e.g. pure Durango internal cache flushes)
             if (stateBefore == stateAfter) {
+                // The game asks "UAV -> shader read" after each mip of a downsample chain, while this list's
+                // state (one per resource) already says shader read. Keep the synchronisation: each dispatch
+                // reads the mip the previous one wrote (without it the blurred menu backgrounds flickered
+                // along the edges).
+                if ((desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) &&
+                    (pBarriers[i].Transition.StateBefore & D3D12_RESOURCE_STATE_UNORDERED_ACCESS)) {
+                    D3D12_RESOURCE_BARRIER u = {};
+                    u.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                    u.UAV.pResource = pRes;
+                    validBarriers.push_back(u);
+                }
                 continue;
             }
 

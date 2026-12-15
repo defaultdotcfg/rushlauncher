@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.4.4 — fim de corrida mais estável e correções visuais
+
+**Como atualizar:** o próprio launcher oferece a atualização. Também dá para descompactar este zip por cima da pasta atual.
+
+### Correções
+- **Fechamentos depois de várias corridas:** no fim da corrida o jogo às vezes lia dados inválidos e fechava sozinho. Agora essa tarefa é descartada e o jogo segue; o aviso fica no log. Itens de desenho com posição inválida também são ignorados em vez de aparecerem soltos na tela. **Se ainda fechar, envie o relatório do launcher** (Ver log), porque agora o log mostra em que ponto aconteceu.
+- **Erros de memória da placa de vídeo** passam a registrar no log quanto de memória e de arquivo de paginação havia livre, para ajudar a achar a causa em placas AMD.
+- **Tremor da imagem com FSR e DLSS** corrigido: o deslocamento do quadro agora acompanha o upscaler.
+- **Sombras dos veículos e dos personagens** corrigidas na corrida.
+- **Piscar nas bordas do menu** corrigido.
+- **Cabeçalho e rodapé do menu principal** voltam a aparecer com **Pular intro** ligado.
+- **Capturas (F11):** agora ficam na pasta `capturas`, e o botão **Apagar capturas** (Ver log) libera o espaço, já que cada uma pesa bastante.
+
+### Agradecimentos
+- Quem enviou relatórios e capturas depois das corridas; eles apontaram onde o jogo fechava.
+
 ## v0.4.3 — conquistas, salas da rede local no jogo e preparação mais rápida
 
 **Como atualizar:** o próprio launcher oferece a atualização. Também dá para descompactar este zip por cima da pasta atual.

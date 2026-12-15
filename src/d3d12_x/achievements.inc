@@ -143,9 +143,14 @@ static bool DatRead(Dat &d, uint32_t node, std::vector<uint8_t> &out) {
 struct Def {
   int xb = 0;
   std::string type, image;
-  std::wstring name, desc;
+  std::wstring name, desc, descEn;   // descEn: the game's own (English) text; desc: in the chosen language when ach_lang.tsv has it
 };
 static std::vector<Def> g_defs;                 // sorted by xb1-id
+// Optional local file ach_lang.tsv next to the game: row "head" and rows "d0".."d31" (the k-th description in id
+// order), one column per language (header row: key, pt-BR, es-ES, ...). Kept by the player, never shipped.
+static std::map<std::string, std::vector<std::wstring>> g_trans;
+static std::vector<std::wstring> g_transCols;
+static std::wstring g_head;                     // "unlocked" card header in the chosen language ("" = built-in)
 static Dat g_dat;
 static SRWLOCK g_dlock = SRWLOCK_INIT;
 static volatile LONG g_ready = 0;               // 1 = defs loaded, 2 = failed
@@ -221,6 +226,68 @@ static void XmlRows(const std::string &x, std::vector<std::vector<std::string>> 
   }
 }
 
+static std::wstring Utf8W(const std::string &s);
+
+// ach_lang.tsv (UTF-8, tab separated) from the game's folder, once.
+static void LoadTrans(const std::wstring &dir) {
+  FILE *f = nullptr;
+  if (_wfopen_s(&f, (dir + L"\\ach_lang.tsv").c_str(), L"rb") != 0 || !f) return;
+  std::string all;
+  char buf[4096];
+  size_t n;
+  while ((n = fread(buf, 1, sizeof(buf), f)) > 0) all.append(buf, n);
+  fclose(f);
+  if (all.size() >= 3 && (uint8_t)all[0] == 0xEF && (uint8_t)all[1] == 0xBB && (uint8_t)all[2] == 0xBF) all.erase(0, 3);
+  size_t p = 0;
+  bool first = true;
+  while (p < all.size()) {
+    size_t e = all.find('\n', p);
+    if (e == std::string::npos) e = all.size();
+    std::string line = all.substr(p, e - p);
+    p = e + 1;
+    while (!line.empty() && (line.back() == '\r')) line.pop_back();
+    if (line.empty()) continue;
+    std::vector<std::wstring> cells;
+    size_t q = 0;
+    for (;;) {
+      size_t t = line.find('\t', q);
+      cells.push_back(Utf8W(line.substr(q, t == std::string::npos ? std::string::npos : t - q)));
+      if (t == std::string::npos) break;
+      q = t + 1;
+    }
+    if (first) { first = false; g_transCols = cells; continue; }
+    if (cells.size() > 1) { std::string key(cells[0].begin(), cells[0].end()); g_trans[key] = cells; }
+  }
+  log_line("[ach] ach_lang.tsv: %zu languages, %zu rows\r\n", g_transCols.size() ? g_transCols.size() - 1 : 0, g_trans.size());
+}
+
+// The text language the player chose (the options page keeps ONRUSH_TEXT_LANG; else the Windows language).
+static std::wstring CurLang() {
+  wchar_t loc[LOCALE_NAME_MAX_LENGTH] = {};
+  DWORD n = GetEnvironmentVariableW(L"ONRUSH_TEXT_LANG", loc, LOCALE_NAME_MAX_LENGTH);
+  if (n == 0 || n >= LOCALE_NAME_MAX_LENGTH) GetUserDefaultLocaleName(loc, LOCALE_NAME_MAX_LENGTH);
+  return loc;
+}
+
+// Descriptions and header in the current language (English = the game's own text). Safe to call any time.
+static void ApplyLang() {
+  if (g_ready != 1) return;
+  const std::wstring want = CurLang();
+  int col = -1;
+  for (size_t c = 1; c < g_transCols.size(); ++c) if (_wcsnicmp(g_transCols[c].c_str(), want.c_str(), 2) == 0) { col = (int)c; break; }
+  AcquireSRWLockExclusive(&g_dlock);
+  for (size_t k = 0; k < g_defs.size(); ++k) {
+    g_defs[k].desc = g_defs[k].descEn;
+    if (col < 0) continue;
+    auto it = g_trans.find("d" + std::to_string(k));
+    if (it != g_trans.end() && (size_t)col < it->second.size() && !it->second[col].empty()) g_defs[k].desc = it->second[col];
+  }
+  g_head.clear();
+  if (col >= 0) { auto it = g_trans.find("head"); if (it != g_trans.end() && (size_t)col < it->second.size()) g_head = it->second[col]; }
+  ReleaseSRWLockExclusive(&g_dlock);
+  log_line("[ach] texts in %ls (%ls)\r\n", want.c_str(), col >= 0 ? g_transCols[col].c_str() : L"game's own");
+}
+
 static bool LoadDefs() {
   wchar_t exe[MAX_PATH] = {};
   GetModuleFileNameW(nullptr, exe, MAX_PATH);
@@ -275,6 +342,8 @@ static bool LoadDefs() {
       log_line("[ach] %zu achievements, %zu names, %zu descriptions (column '%ls')\r\n", defs.size(), kn, kd, Utf8W(rows[0][c]).c_str());
     }
   }
+  for (Def &d : defs) d.descEn = d.desc;
+  LoadTrans(dir);
   AcquireSRWLockExclusive(&g_dlock);
   g_defs = defs;
   ReleaseSRWLockExclusive(&g_dlock);
@@ -384,6 +453,15 @@ static void ExportIcons() {
 
 static DWORD WINAPI SaveThread(void *) { SaveProgress(); return 0; }
 
+// The player changed the text language in the options: the descriptions and the card header follow, and the
+// launcher's copy (achievements.tsv) is rewritten.
+static void LangChanged() {
+  if (g_ready != 1) return;
+  ApplyLang();
+  HANDLE h = CreateThread(nullptr, 0, SaveThread, nullptr, 0, nullptr);
+  if (h) CloseHandle(h);
+}
+
 static void Record(int xb, int percent) {
   bool more = false;
   AcquireSRWLockExclusive(&g_dlock);
@@ -416,7 +494,10 @@ static void Announce(int xb, bool force) {
   ReleaseSRWLockShared(&g_dlock);
   if (!have) { log_line("[ach] unknown id %d\r\n", xb); return; }
   overlay::Card c;
-  c.head = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_PORTUGUESE ? L"CONQUISTA DESBLOQUEADA" : L"ACHIEVEMENT UNLOCKED";
+  AcquireSRWLockShared(&g_dlock);
+  const std::wstring head = g_head;
+  ReleaseSRWLockShared(&g_dlock);
+  c.head = !head.empty() ? head : PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_PORTUGUESE ? L"CONQUISTA DESBLOQUEADA" : L"ACHIEVEMENT UNLOCKED";
   c.line1 = d.name.empty() ? L"Achievement" : d.name;
   c.line2 = d.desc;
   c.accent = TypeColor(d.type);
@@ -465,6 +546,7 @@ static DWORD WINAPI PrepThread(void *) {
   const bool ok = LoadDefs();
   if (ok) LoadProgress();
   InterlockedExchange(&g_ready, ok ? 1 : 2);
+  if (ok) ApplyLang();
   if (ok) { SaveProgress(); ExportIcons(); }
   char t[128] = {};
   if (GetEnvironmentVariableA("ONRUSH_ACH_TEST", t, sizeof(t))) {

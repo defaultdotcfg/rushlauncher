@@ -165,8 +165,6 @@ static HBRUSH g_hBrushCard = nullptr;
 static HBRUSH g_hBrushInput = nullptr;
 static HBRUSH g_hBrushLog = nullptr;
 
-static HFONT g_hFontTitle = nullptr;
-static HFONT g_hFontSubtitle = nullptr;
 static HFONT g_hFontUI = nullptr;
 static HFONT g_hFontUIBold = nullptr;
 static HFONT g_hFontLog = nullptr;

@@ -198,7 +198,7 @@ F11 and F12 cannot be assigned because they are reserved for in-game shortcuts.
 | **F8** or **L3** | Next song (playlist or Spotify) |
 | **F7** or **R3** | Change team in the online room |
 | **F12** | Takes a screenshot without the HUD (saved in the `fotos\` folder) |
-| **F11** | Saves the next 12 frames as BMP images (useful for reporting visual glitches) |
+| **F11** | Saves the next 12 frames as BMP images in the `capturas` folder (useful for reporting visual glitches; delete them from the launcher with **Show log** › **Delete captures**) |
 | **Alt+Enter** | Switches between windowed mode and borderless fullscreen |
 | **Alt+F4** | Closes the game |
 

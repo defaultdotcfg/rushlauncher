@@ -17,7 +17,8 @@
 // without an RTX GPU, the DLSS choice runs FSR and the menu says DLSS is not supported.
 //
 // Bindings of the TAA dispatch (game root signature): table param 1 = [CB camera][t0 depth][..][t6 colour]
-// [t7 world motion][t8/t9 history]; the jitter index is (TAA object +0x60) & 7 into the game's 8-entry table.
+// [t7 world motion][t8/t9 history]; the TAA's jitter index is (TAA object +0x60) & 7 into the game's 8-entry table
+// (the camera's is a few entries away: see JitterIndex).
 // Included by onrush_d3d12_x.cpp after bridge_cmdlist.h.
 // ---------------------------------------------------------------------------
 #include <tlhelp32.h>
@@ -417,6 +418,62 @@ static void RestoreGameState(BridgeCommandList* self) {
   if (t_lastPso) cl->SetPipelineState((ID3D12PipelineState*)t_lastPso);
 }
 
+static bool FindBuf(D3D12_GPU_VIRTUAL_ADDRESS va, ID3D12Resource** res, UINT64* off, UINT64* avail) {
+  LONG n = g_placedBufCount; if (n > 20000) n = 20000;
+  for (LONG k = 0; k < n; ++k) {
+    const PlacedBufInfo& q = g_placedBufs[k];
+    if (va >= q.va && va < q.va + q.size) { *res = q.res; *off = va - q.va; *avail = q.size - (va - q.va); return true; }
+  }
+  return false;
+}
+
+// Which entry of the game's jitter table moved the camera this frame. The counter the TAA setup reads is not the one
+// behind the camera: the two stay a fixed number of entries apart, and that number differs from run to run (and can
+// change within one). The camera constants are written after the command list is recorded, so the upscaler cannot
+// read them on the CPU; the GPU copies row 6 (the projection jitter) out instead and the distance is measured a few
+// frames later. Wrong entry = the whole picture trembles with FSR / DLSS.
+struct JitterProbe { LONG frame, ctr; UINT rw, rh; bool used; };
+static const int kProbes = 8;
+static JitterProbe g_probe[kProbes] = {};
+static ID3D12Resource* g_probeBuf = nullptr; static const float* g_probeMem = nullptr;
+static UINT JitterIndex(BridgeCommandList* self, D3D12_GPU_VIRTUAL_ADDRESS camVa, LONG ctr, UINT rw, UINT rh, const float* tbl) {
+  static UINT s_off = 0, s_seen = 0, s_next = 0;
+  if (!g_probeBuf) {
+    D3D12_HEAP_PROPERTIES hp = {}; hp.Type = D3D12_HEAP_TYPE_CUSTOM; hp.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_WRITE_BACK; hp.MemoryPoolPreference = D3D12_MEMORY_POOL_L0;
+    D3D12_RESOURCE_DESC bd = {}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = kProbes * 8; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ID3D12Resource* r = nullptr; void* m = nullptr;
+    if (FAILED(g_TrueCreateCommittedResource(g_pMainDevice, &hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, __uuidof(ID3D12Resource), (void**)&r)) || !r || FAILED(r->Map(0, nullptr, &m)) || !m) return (UINT)(ctr + s_off) & 7;
+    g_probeBuf = r; g_probeMem = (const float*)m;
+  }
+  const LONG frame = g_rtLogFrame;
+  // results the GPU has had time to write, oldest first
+  for (int k = 0; k < kProbes; ++k) {
+    const UINT s = (s_next + k) % kProbes;
+    JitterProbe& pr = g_probe[s];
+    if (!pr.used || frame - pr.frame < 4) continue;
+    pr.used = false;
+    const float px = g_probeMem[2 * s] * pr.rw * 0.5f, py = g_probeMem[2 * s + 1] * pr.rh * 0.5f;
+    for (UINT i = 0; i < 8; ++i)
+      if (fabsf(px - tbl[2 * i]) < 0.02f && fabsf(py + tbl[2 * i + 1]) < 0.02f) {
+        const UINT off = (i - (UINT)pr.ctr) & 7;
+        const bool twice = off == s_seen;   // one odd frame is not a new distance
+        s_seen = off;
+        if (off != s_off && twice) { static volatile LONG s_l = 0; if (InterlockedIncrement(&s_l) <= 20) log_line("[ups] camera jitter is %u entries ahead of the TAA counter (was %u)\r\n", off, s_off); s_off = off; }
+        break;
+      }
+  }
+  ID3D12Resource* res; UINT64 off, avail;
+  if (FindBuf(camVa, &res, &off, &avail) && avail >= 6 * 16 + 8) {
+    const D3D12_RESOURCE_STATES was = ListCurrentState(self, res);
+    ListEnsureState(self, res, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    self->m_pRealCmdList->CopyBufferRegion(g_probeBuf, (UINT64)s_next * 8, res, off + 6 * 16, 8);
+    ListEnsureState(self, res, was);
+    g_probe[s_next] = { frame, ctr, rw, rh, true };
+    s_next = (s_next + 1) % kProbes;
+  }
+  return (UINT)(ctr + s_off) & 7;
+}
+
 static bool Run(BridgeCommandList* self, int mode) {
   if (!InitStatic()) return false;
   ReleaseRetired();
@@ -463,7 +520,7 @@ static bool Run(BridgeCommandList* self, int mode) {
   // the game's jitter in the upscalers' convention (render pixels; the projection moves by (+2x/w, -2y/h) in
   // NDC): minus the table entry, as measured from the camera constants (row 6). FSR and DLSS share it.
   const float* tbl = *(const float* const*)(g_exe + 0x013F4EE8);   // the game's 8-entry jitter table
-  const UINT ji = (UINT)ctr & 7;
+  const UINT ji = JitterIndex(self, camVa, ctr, rw, rhh, tbl);
   const float jx = -tbl[2 * ji], jy = -tbl[2 * ji + 1];
   struct { UINT w, h; float iw, ih, jx, jy; } pc = { rw, rhh, 1.0f / rw, 1.0f / rhh, jx / rw, jy / rhh };
   cl->SetComputeRoot32BitConstants(1, 6, &pc, 0);
@@ -568,14 +625,6 @@ struct Pending { LONG n; LONG frame; LONG ctr; int count; char tag[8][16]; };
 static Pending g_pend = {};
 static volatile LONG g_pendReady = 0;
 static ID3D12Resource* g_rb = nullptr; static const uint8_t* g_rbMem = nullptr;
-static bool FindBuf(D3D12_GPU_VIRTUAL_ADDRESS va, ID3D12Resource** res, UINT64* off, UINT64* avail) {
-  LONG n = g_placedBufCount; if (n > 20000) n = 20000;
-  for (LONG k = 0; k < n; ++k) {
-    const PlacedBufInfo& q = g_placedBufs[k];
-    if (va >= q.va && va < q.va + q.size) { *res = q.res; *off = va - q.va; *avail = q.size - (va - q.va); return true; }
-  }
-  return false;
-}
 static void Dump(BridgeCommandList* self) {
   static const bool s_on = GetEnvironmentVariableA("ONRUSH_TAA_DUMP", nullptr, 0) > 0;
   if (!s_on || g_pendReady) return;

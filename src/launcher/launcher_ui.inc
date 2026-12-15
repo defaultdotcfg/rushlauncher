@@ -12,6 +12,7 @@
 #define ID_BTN_SHOW_LOG   1021
 #define ID_GFXDIAG_CHK    1140
 #define ID_BTN_REPORT     1141
+#define ID_BTN_SHOTS      1142
 #define ID_DISCORD_CHK    1022
 #define ID_SKIPINTRO_CHK  1024
 #include <shobjidl.h>
@@ -111,7 +112,7 @@ static bool g_showAdvanced = false, g_showLog = false;
 static bool g_discordOn = true;
 static char g_discordAppId[64] = {};
 static HWND g_hDiscordChk = nullptr;
-static HWND g_hAdvBtn = nullptr, g_hLogBtn = nullptr, g_hClearLogBtn = nullptr, g_hCopyLogBtn = nullptr, g_hReportBtn = nullptr, g_hGfxDiagChk = nullptr;
+static HWND g_hAdvBtn = nullptr, g_hLogBtn = nullptr, g_hClearLogBtn = nullptr, g_hCopyLogBtn = nullptr, g_hReportBtn = nullptr, g_hShotsBtn = nullptr, g_hGfxDiagChk = nullptr;
 static bool g_gameDirOk = false;
 static wchar_t g_gameDirShown[MAX_PATH] = {};
 // What the launcher finds of the player's copy (rail, above the status): the base game and the final update.
@@ -144,7 +145,8 @@ enum UiStr {
     S_PATCH_ASK, S_PICK_PATCH, S_BAD_PATCH, S_PATCH_CONFIRM, S_PATCH_PROGRESS, S_PATCH_FAIL, S_HOME_PROFILE, S_HOME_PLAYTIME,
     S_MINIMIZE, S_THEME, S_THEME_DARK, S_THEME_LIGHT, S_TAB_SETTINGS, S_OLD_GAME, S_LOST_COPY, S_ASPECT, S_GFXDIAG, S_REPORT, S_REPORT_OK, S_REPORT_FAIL, S_PORT_SYNC_FAIL,
     S_BASE_GAME, S_GAME_UPDATE, S_COPY_MISSING, S_UPD_MISSING, S_NEED_UPDATE, S_SUPPORT, S_DONATE,
-    S_CARDPOS, S_CARDLOOK, S_POS_BL, S_POS_BR, S_POS_TL, S_POS_TR, S_LOOK_SOLID, S_LOOK_SEE, S_COUNT
+    S_CARDPOS, S_CARDLOOK, S_POS_BL, S_POS_BR, S_POS_TL, S_POS_TR, S_LOOK_SOLID, S_LOOK_SEE,
+    S_SHOTS, S_SHOTS_NONE, S_SHOTS_ASK, S_SHOTS_DONE, S_COUNT
 };
 static const wchar_t *kUiStr[S_COUNT][3] = {
     { L"CONFIGURAÇÕES", L"SETTINGS", L"CONFIGURACIÓN" },
@@ -276,6 +278,13 @@ static const wchar_t *kUiStr[S_COUNT][3] = {
     { L"Superior direito", L"Top right", L"Arriba a la derecha" },
     { L"Sólidos", L"Solid", L"Sólidos" },
     { L"Transparentes", L"Transparent", L"Transparentes" },
+    { L"Apagar capturas", L"Delete captures", L"Borrar capturas" },
+    { L"Não há capturas de tela (F11) para apagar.", L"There are no screen captures (F11) to delete.", L"No hay capturas de pantalla (F11) para borrar." },
+    { L"Apagar %d capturas de tela (%llu MB) da pasta do jogo?\nElas não vão para a Lixeira.",
+      L"Delete %d screen captures (%llu MB) from the game folder?\nThey do not go to the Recycle Bin.",
+      L"¿Borrar %d capturas de pantalla (%llu MB) de la carpeta del juego?\nNo van a la Papelera." },
+    { L"[LAUNCHER] %d capturas apagadas (%llu MB liberados)\r\n", L"[LAUNCHER] %d captures deleted (%llu MB freed)\r\n",
+      L"[LAUNCHER] %d capturas borradas (%llu MB liberados)\r\n" },
 };
 static const wchar_t *T(UiStr s) { return kUiStr[s][g_uiLang]; }
 
@@ -357,6 +366,45 @@ static void ReportRemoveDir(const wchar_t *dir)
     RemoveDirectoryW(dir);
 }
 
+// Screen captures (F11 and the debug dumps) are in the game folder's "capturas" folder; older versions wrote
+// them straight into the game folder, so both are looked at.
+struct Capture { std::wstring dir, name; ULONGLONG time, size; };
+static std::vector<Capture> FindCaptures(const std::wstring &gameDir, const wchar_t *mask)
+{
+    std::vector<Capture> caps;
+    for (const std::wstring &dir : { gameDir + L"\\capturas", gameDir })
+    {
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW((dir + L"\\" + mask).c_str(), &fd);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        do if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+            caps.push_back({ dir, fd.cFileName, ((ULONGLONG)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime,
+                             ((ULONGLONG)fd.nFileSizeHigh << 32) | fd.nFileSizeLow });
+        while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    return caps;
+}
+
+// "Apagar capturas": only frame_*.bmp files, and only after the player confirms.
+static void DeleteCaptures(HWND hwnd, const wchar_t *gameDir)
+{
+    std::vector<Capture> caps;
+    if (gameDir && gameDir[0]) caps = FindCaptures(gameDir, L"frame_*.bmp");
+    if (caps.empty()) { MessageBoxW(hwnd, T(S_SHOTS_NONE), L"ONRUSH", MB_ICONINFORMATION); return; }
+    ULONGLONG bytes = 0;
+    for (const Capture &c : caps) bytes += c.size;
+    wchar_t msg[512];
+    swprintf_s(msg, 512, T(S_SHOTS_ASK), (int)caps.size(), (bytes + (1 << 19)) >> 20);
+    if (MessageBoxW(hwnd, msg, L"ONRUSH", MB_ICONWARNING | MB_OKCANCEL | MB_DEFBUTTON2) != IDOK) return;
+    int gone = 0;
+    ULONGLONG freed = 0;
+    for (const Capture &c : caps)
+        if (DeleteFileW((c.dir + L"\\" + c.name).c_str())) { ++gone; freed += c.size; }
+    RemoveDirectoryW((std::wstring(gameDir) + L"\\capturas").c_str());   // only goes if it is empty
+    LogPrintf(T(S_SHOTS_DONE), gone, (freed + (1 << 19)) >> 20);
+}
+
 static DWORD WINAPI ReportThread(LPVOID param)
 {
     std::wstring gameDir((const wchar_t *)param);
@@ -383,21 +431,11 @@ static DWORD WINAPI ReportThread(LPVOID param)
     for (const wchar_t *f : kGameFiles) add(g_exeDir, f);   // same folder in a normal install
 
     // the newest F11 captures (one burst is 12 frames; 6 are enough to see the problem)
-    struct Cap { std::wstring name; ULONGLONG time; };
-    std::vector<Cap> caps;
     if (!gameDir.empty())
     {
-        wchar_t pat[MAX_PATH];
-        swprintf_s(pat, MAX_PATH, L"%ls\\frame_*_backbuffer.bmp", gameDir.c_str());
-        WIN32_FIND_DATAW fd;
-        HANDLE h = FindFirstFileW(pat, &fd);
-        if (h != INVALID_HANDLE_VALUE)
-        {
-            do caps.push_back({ fd.cFileName, ((ULONGLONG)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime }); while (FindNextFileW(h, &fd));
-            FindClose(h);
-        }
-        std::sort(caps.begin(), caps.end(), [](const Cap &a, const Cap &b) { return a.time > b.time; });
-        for (size_t i = 0; i < caps.size() && i < 6; ++i) add(gameDir, caps[i].name.c_str());
+        std::vector<Capture> caps = FindCaptures(gameDir, L"frame_*_backbuffer.bmp");
+        std::sort(caps.begin(), caps.end(), [](const Capture &a, const Capture &b) { return a.time > b.time; });
+        for (size_t i = 0; i < caps.size() && i < 6; ++i) add(caps[i].dir, caps[i].name.c_str());
     }
 
     bool ok = false;
@@ -472,19 +510,6 @@ static void ReadGameLangCombo(HWND combo, wchar_t *out, size_t n)
     int sel = (int)SendMessageW(combo, CB_GETCURSEL, 0, 0);
     if (sel >= 1 && sel <= kGameLangCount) wcscpy_s(out, n, kGameLangLocales[sel - 1]);
     else out[0] = L'\0';
-}
-
-static bool GameDirLooksValid(const wchar_t *dir)
-{
-    if (!dir || !dir[0]) return false;
-    const wchar_t *exes[] = { L"onrush-pc.exe", L"game_release_xbox.exe" };
-    for (const wchar_t *e : exes)
-    {
-        wchar_t p[MAX_PATH];
-        swprintf_s(p, MAX_PATH, L"%ls\\%ls", dir, e);
-        if (GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES) return true;
-    }
-    return false;
 }
 
 static bool GameDirIsReady(const wchar_t *dir);
@@ -657,7 +682,7 @@ static void LayoutAdvanced(HWND hwnd)
 static void LayoutLog(HWND hwnd)
 {
     int sw = g_showLog ? SW_SHOW : SW_HIDE;
-    ShowWindow(g_hLogEdit, sw); ShowWindow(g_hClearLogBtn, sw); ShowWindow(g_hCopyLogBtn, sw); ShowWindow(g_hReportBtn, sw);
+    ShowWindow(g_hLogEdit, sw); ShowWindow(g_hClearLogBtn, sw); ShowWindow(g_hCopyLogBtn, sw); ShowWindow(g_hReportBtn, sw); ShowWindow(g_hShotsBtn, sw);
     SetWindowTextW(g_hLogBtn, g_showLog ? T(S_HIDELOG) : T(S_SHOWLOG));
     RECT rc = { 0, 0, UI_HERO_W, UI_H };
     InvalidateRect(hwnd, &rc, FALSE);
@@ -915,19 +940,6 @@ static void SetLaunchButtonState()
     InvalidateRect(g_hMainWnd, &rc, FALSE);
 }
 
-static void BrowseFolder(HWND hwnd, HWND edit, const wchar_t *title)
-{
-    BROWSEINFOW bi = {};
-    bi.hwndOwner = hwnd;
-    bi.lpszTitle = title;
-    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
-    PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
-    if (!pidl) return;
-    wchar_t selected[MAX_PATH];
-    if (SHGetPathFromIDListW(pidl, selected)) SetWindowTextW(edit, selected);
-    CoTaskMemFree(pidl);
-}
-
 // Output resolutions by aspect ratio, smallest to largest (the same lists as the game's GRAPHICS page,
 // src/d3d12_x/gfx_options.inc).
 struct ResSize { int w, h; };
@@ -1072,6 +1084,7 @@ static void ApplyUiLanguage(HWND hwnd)
     SetWindowTextW(g_hClearLogBtn, T(S_CLEAR));
     SetWindowTextW(g_hCopyLogBtn, T(S_COPY));
     SetWindowTextW(g_hReportBtn, T(S_REPORT));
+    SetWindowTextW(g_hShotsBtn, T(S_SHOTS));
     SetWindowTextW(g_hLogBtn, g_showLog ? T(S_HIDELOG) : T(S_SHOWLOG));
     SetWindowTextW(g_hBtnLaunch, !IsWindowEnabled(g_hBtnLaunch) ? T(S_PREP) : g_gameRunning ? T(S_CLOSE) : T(S_PLAY));
     if (g_hTabSettings) PlApplyLanguage();
@@ -1288,9 +1301,10 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         g_hLogEdit = CreateWindowW(L"EDIT", L"", WS_CHILD | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL,
                                    232, 24, UI_HERO_W - 232 - 16, UI_H - 96, hwnd, (HMENU)ID_LOG_EDIT, nullptr, nullptr);
         SetWindowTheme(g_hLogEdit, g_pal.dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
-        g_hClearLogBtn = CreateWindowW(L"BUTTON", L"", od & ~WS_VISIBLE, 232, UI_H - 56, 90, 30, hwnd, (HMENU)ID_BTN_CLEAR_LOG, nullptr, nullptr);
-        g_hCopyLogBtn = CreateWindowW(L"BUTTON", L"", od & ~WS_VISIBLE, 330, UI_H - 56, 90, 30, hwnd, (HMENU)ID_BTN_COPY_LOG, nullptr, nullptr);
-        g_hReportBtn = CreateWindowW(L"BUTTON", L"", od & ~WS_VISIBLE, 428, UI_H - 56, 140, 30, hwnd, (HMENU)ID_BTN_REPORT, nullptr, nullptr);
+        g_hClearLogBtn = CreateWindowW(L"BUTTON", L"", od & ~WS_VISIBLE, 232, UI_H - 56, 64, 30, hwnd, (HMENU)ID_BTN_CLEAR_LOG, nullptr, nullptr);
+        g_hCopyLogBtn = CreateWindowW(L"BUTTON", L"", od & ~WS_VISIBLE, 302, UI_H - 56, 64, 30, hwnd, (HMENU)ID_BTN_COPY_LOG, nullptr, nullptr);
+        g_hReportBtn = CreateWindowW(L"BUTTON", L"", od & ~WS_VISIBLE, 372, UI_H - 56, 104, 30, hwnd, (HMENU)ID_BTN_REPORT, nullptr, nullptr);
+        g_hShotsBtn = CreateWindowW(L"BUTTON", L"", od & ~WS_VISIBLE, 482, UI_H - 56, 108, 30, hwnd, (HMENU)ID_BTN_SHOTS, nullptr, nullptr);
         g_hBtnKill = nullptr;
         g_hBtnUpdate = CreateWindowW(L"BUTTON", L"", od, 16, UI_H - 48, 184, 30, hwnd, (HMENU)ID_BTN_UPDATE, nullptr, nullptr);
         g_hSupGithub = CreateWindowW(L"BUTTON", L"GitHub", od, 16, 592, 30, 30, hwnd, (HMENU)ID_SUP_GITHUB, nullptr, nullptr);
@@ -1697,6 +1711,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         case ID_BTN_SHOW_LOG: if (g_tab != 0) PlSetTab(hwnd, 0); g_showLog = !g_showLog; LayoutLog(hwnd); return 0;
         case ID_BTN_CLEAR_LOG: SetWindowTextW(g_hLogEdit, L""); return 0;
         case ID_BTN_REPORT: RefreshGameDirStatus(hwnd); StartReport(g_gameDirShown); return 0;
+        case ID_BTN_SHOTS: RefreshGameDirStatus(hwnd); DeleteCaptures(hwnd, g_gameDirShown); return 0;
         case ID_BTN_COPY_LOG:
         {
             int len = GetWindowTextLengthW(g_hLogEdit);

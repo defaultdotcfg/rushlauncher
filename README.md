@@ -182,7 +182,7 @@ Cada ação aceita duas teclas, e uma tecla pode servir para mais de uma ação.
 | **F8** ou **L3** | Próxima música (playlist ou Spotify) |
 | **F7** ou **R3** | Trocar de time na sala online |
 | **F12** | Foto sem interface (pasta `fotos\`) |
-| **F11** | Salva os próximos 12 quadros como BMP (útil para reportar falhas de imagem) |
+| **F11** | Salva os próximos 12 quadros como BMP na pasta `capturas` (útil para reportar falhas de imagem; apague pelo launcher em **Ver log** › **Apagar capturas**) |
 | **Alt+Enter** | Alterna entre janela e tela cheia sem bordas |
 | **Alt+F4** | Fecha o jogo |
 
