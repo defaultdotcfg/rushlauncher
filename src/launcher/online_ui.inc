@@ -106,7 +106,12 @@ static DWORD WINAPI UpThread(LPVOID param)
         UpShow(hwnd, UP_SEARCH, "");
         const std::vector<LanAddr> mine = OnLocalAddresses();
         UpnpRouter router;
-        if (!UpnpFind(mine.empty() ? INADDR_ANY : mine[0].ip, router)) { UpShow(hwnd, UP_NOROUTER, ""); continue; }
+        // A virtual network (Radmin VPN) has a gateway too and may be listed first, with no router behind it: ask on
+        // each address until one answers.
+        bool found = false;
+        if (mine.empty()) found = UpnpFind(INADDR_ANY, router);
+        for (size_t i = 0; i < mine.size() && !found; ++i) { router = UpnpRouter(); found = UpnpFind(mine[i].ip, router); }
+        if (!found) { UpShow(hwnd, UP_NOROUTER, ""); continue; }
         const int code = UpnpOpenPort(router, 1337);
         if (code != 0) { UpShow(hwnd, code < 0 ? UP_NOROUTER : UP_REFUSED, std::to_string(code)); continue; }
         g_upRouter = router;

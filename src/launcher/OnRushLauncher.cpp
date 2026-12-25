@@ -484,15 +484,94 @@ static void GetEffectiveGameDir(const LauncherConfig *cfg, wchar_t *outPath, siz
 // UI Log Appender
 // ============================================================================
 
+// Every line is kept with the views it belongs to; the edit control shows the ones the chosen tab and the filter
+// text let through. Views: 1 game, 2 shaders, 4 launcher, 8 problems (a line can be in several).
+struct LogLine { std::wstring text; int views; };
+static std::vector<LogLine> g_logLines;
+static int g_logTab = 0;   // 0 all, 1 game, 2 shaders, 3 launcher, 4 problems
+static std::wstring g_logFilter;
+static bool g_logAuto = true;
+static int g_logCount[5] = {};
+static HWND g_hLogTab[5] = {}, g_hLogFilter = nullptr, g_hLogAuto = nullptr, g_hLogDirBtn = nullptr;
+static void LogRefreshTabs();   // launcher_ui.inc
+
+static std::wstring LowerW(const std::wstring &s)
+{
+    std::wstring o = s;
+    for (wchar_t &c : o) c = (wchar_t)towlower(c);
+    return o;
+}
+
+static int ClassifyLogLine(const std::wstring &t)
+{
+    static const wchar_t *kLauncherTags[] = { L"[LAUNCHER", L"[Setup", L"[Controles", L"[Online", L"[Shaders", L"[Perfil", L"[Update",
+                                              L"[Fotos", L"[Playlist", L"[Conquistas", L"[Relatório", L"[Report" };
+    int v = 0;
+    bool launcher = false;
+    for (const wchar_t *tag : kLauncherTags) if (t.compare(0, wcslen(tag), tag) == 0) launcher = true;
+    v |= launcher ? 4 : 1;
+    const std::wstring l = LowerW(t);
+    if (l.find(L"shader") != std::wstring::npos) v |= 2;
+    static const wchar_t *kBad[] = { L"error", L"erro", L"falh", L"fail", L"exce", L"critical", L"não foi possível", L"crash", L"0xc0000", L"denied" };
+    for (const wchar_t *b : kBad) if (l.find(b) != std::wstring::npos) { v |= 8; break; }
+    return v;
+}
+
+static bool LogLineShown(const LogLine &ln)
+{
+    if (g_logTab != 0 && !(ln.views & (1 << (g_logTab - 1)))) return false;
+    return g_logFilter.empty() || LowerW(ln.text).find(g_logFilter) != std::wstring::npos;
+}
+
+static void LogRebuildView()
+{
+    for (int &c : g_logCount) c = 0;
+    std::wstring all;
+    for (const LogLine &ln : g_logLines)
+    {
+        ++g_logCount[0];
+        for (int k = 1; k < 5; ++k) if (ln.views & (1 << (k - 1))) ++g_logCount[k];
+        if (LogLineShown(ln)) { all += ln.text; all += L"\r\n"; }
+    }
+    if (g_hLogEdit && IsWindow(g_hLogEdit))
+    {
+        SetWindowTextW(g_hLogEdit, all.c_str());
+        if (g_logAuto) SendMessageW(g_hLogEdit, EM_LINESCROLL, 0, 0x7FFFFFF);
+    }
+    LogRefreshTabs();
+}
+
 static void AppendLogText(const wchar_t *text)
 {
-    if (!g_hLogEdit || !IsWindow(g_hLogEdit))
-        return;
-
-    int len = GetWindowTextLengthW(g_hLogEdit);
-    SendMessageW(g_hLogEdit, EM_SETSEL, (WPARAM)len, (LPARAM)len);
-    SendMessageW(g_hLogEdit, EM_REPLACESEL, FALSE, (LPARAM)text);
-    SendMessageW(g_hLogEdit, EM_SCROLLCARET, 0, 0);
+    if (!text) return;
+    bool rebuild = false;
+    std::wstring shown;
+    const wchar_t *p = text;
+    while (*p)
+    {
+        const wchar_t *e = wcschr(p, L'\n');
+        std::wstring line(p, e ? e : p + wcslen(p));
+        p = e ? e + 1 : p + line.size();
+        while (!line.empty() && line.back() == L'\r') line.pop_back();
+        if (line.empty()) continue;
+        LogLine ln = { line, ClassifyLogLine(line) };
+        ++g_logCount[0];
+        for (int k = 1; k < 5; ++k) if (ln.views & (1 << (k - 1))) ++g_logCount[k];
+        if (LogLineShown(ln)) { shown += ln.text; shown += L"\r\n"; }
+        g_logLines.push_back(std::move(ln));
+    }
+    if (g_logLines.size() > 20000) { g_logLines.erase(g_logLines.begin(), g_logLines.begin() + 5000); rebuild = true; }
+    if (rebuild) { LogRebuildView(); return; }
+    if (!shown.empty() && g_hLogEdit && IsWindow(g_hLogEdit))
+    {
+        const int first = (int)SendMessageW(g_hLogEdit, EM_GETFIRSTVISIBLELINE, 0, 0);
+        const int len = GetWindowTextLengthW(g_hLogEdit);
+        SendMessageW(g_hLogEdit, EM_SETSEL, (WPARAM)len, (LPARAM)len);
+        SendMessageW(g_hLogEdit, EM_REPLACESEL, FALSE, (LPARAM)shown.c_str());
+        if (g_logAuto) SendMessageW(g_hLogEdit, EM_SCROLLCARET, 0, 0);
+        else SendMessageW(g_hLogEdit, EM_LINESCROLL, 0, first - (int)SendMessageW(g_hLogEdit, EM_GETFIRSTVISIBLELINE, 0, 0));
+    }
+    LogRefreshTabs();
 }
 
 static void LogPrintf(const wchar_t *fmt, ...)

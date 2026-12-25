@@ -180,6 +180,14 @@ static const Text kTexts[] = {
                         "Die neue Auflösung wird beim nächsten Start von ONRUSH verwendet.",
                         "La nuova risoluzione verrà usata al prossimo avvio di ONRUSH.",
                         "Nowa rozdzielczość zostanie użyta przy następnym uruchomieniu ONRUSH."}},
+  {"ID_RL_AUDIO_DEVICES", {"AUDIO DEVICES", "DISPOSITIVOS DE ÁUDIO", "PÉRIPHÉRIQUES AUDIO", "DISPOSITIVOS DE AUDIO",
+                           "AUDIOGERÄTE", "DISPOSITIVI AUDIO", "URZĄDZENIA AUDIO"}},
+  {"ID_RL_VIDEO_DEV", {"VIDEO DEVICE", "DISPOSITIVO DE VÍDEO", "PÉRIPHÉRIQUE VIDÉO", "DISPOSITIVO DE VÍDEO",
+                       "ANZEIGEGERÄT", "DISPOSITIVO VIDEO", "URZĄDZENIE WIDEO"}},
+  {"ID_RL_AUDIO_DEV_DEFAULT", {"DEFAULT", "PADRÃO", "PAR DÉFAUT", "PREDETERMINADO", "STANDARD", "PREDEFINITO", "DOMYŚLNE"}},
+  {"ID_RL_AUDIO_DEV_ALL", {"ALL DEVICES", "TODOS", "TOUS", "TODOS", "ALLE GERÄTE", "TUTTI", "WSZYSTKIE"}},
+  {"ID_RL_AUDIO_SYNC", {"BLUETOOTH LATENCY", "ATRASO BLUETOOTH", "LATENCE BLUETOOTH", "LATENCIA BLUETOOTH",
+                        "BLUETOOTH-LATENZ", "LATENZA BLUETOOTH", "OPÓŹNIENIE BLUETOOTH"}},
   {"ID_RL_UPSCALER", {"UPSCALER", "UPSCALER", "MISE À L'ÉCHELLE", "ESCALADO", "UPSCALER", "UPSCALER", "SKALOWANIE"}},
   {"ID_RL_UPS_TAA", {"TAA", "TAA", "TAA", "TAA", "TAA", "TAA", "TAA"}},
   {"ID_RL_UPSMODE", {"UPSCALER MODE", "MODO DO UPSCALER", "MODE D'ÉCHELLE", "MODO DE ESCALADO", "UPSCALER-MODUS",
@@ -665,7 +673,7 @@ static const char *const kPresetKeys[kPresetCount] = {"ID_RL_Q_XBOXONE", "ID_RL_
                                                      "ID_RL_Q_ULTRA"};  // kPresetOrder
 static const char *const kOnOffKeys[] = {"ID_RL_OFF", "ID_RL_ON"};
 enum : uint32_t { kIdQuality = 0x52, kIdFps = 0x53, kIdVsync = 0x54, kIdDetail0 = 0x55, kIdUpscaler = 0x5D,
-                  kIdWinMode = 0x5E, kIdAspect = 0x5F, kIdDisplayRes = 0x60, kIdUpsMode = 0x61, kIdFsrSharp = 0x62 };
+                  kIdWinMode = 0x5E, kIdAspect = 0x5F, kIdDisplayRes = 0x60, kIdUpsMode = 0x61, kIdFsrSharp = 0x62, kIdVideoDev = 0x63 };
 
 static int ListIndex(float v, int count) {
   int i = (int)(v + 0.5f);
@@ -821,6 +829,36 @@ static void SaveDisplaySize() {
   }
 }
 
+// Video device row (only with more than one monitor): the game's window goes to the chosen monitor at once and the choice
+// is saved to [Display] Monitor. Value texts are the keys' tails ("ID_RL_TV_<text>").
+static std::vector<display::MonitorInfo> g_monList;
+static void OnVideoDevice(float value, int) {
+  if (g_monList.empty()) return;
+  int i = ListIndex(value, (int)g_monList.size());
+  display::SetMonitor(g_desktopHwnd, g_monList[i].device);
+  if (g_ini[0]) WritePrivateProfileStringW(L"Display", L"Monitor", g_monList[i].device, g_ini);
+}
+static const char *const *BuildMonitorKeys(int *current) {
+  g_monList = display::ListMonitors();
+  const char **keys = new const char *[g_monList.size() + 1];
+  *current = 0;
+  for (size_t i = 0; i < g_monList.size(); ++i) {
+    const display::MonitorInfo &m = g_monList[i];
+    wchar_t lab[64]; wcscpy_s(lab, m.label);
+    _wcsupr_s(lab);
+    wchar_t line[96];
+    swprintf_s(line, L"%zu - %ls (%ldX%ld)", i + 1, lab[0] ? lab : L"MONITOR", m.rect.right - m.rect.left, m.rect.bottom - m.rect.top);
+    char u8[200] = {};
+    WideCharToMultiByte(CP_UTF8, 0, line, -1, u8, sizeof(u8) - 1, nullptr, nullptr);
+    std::string k = std::string("ID_RL_TV_") + u8;
+    char *keep = new char[k.size() + 1];
+    memcpy(keep, k.c_str(), k.size() + 1);
+    keys[i] = keep;
+    if (display::g_monitorName[0] ? _wcsicmp(m.device, display::g_monitorName) == 0 : m.primary) *current = (int)i;
+  }
+  return keys;
+}
+
 static void OnWinMode(float value, int) {
   LONG m = ListIndex(value, display::M_COUNT);
   if (m != display::g_mode) display::SetMode(g_desktopHwnd, m);
@@ -932,6 +970,15 @@ static void AddRows(void *page) {
   it.type = 6;
   it.invoker = invoker;
 
+  {
+    int cur = 0;
+    const char *const *mk = BuildMonitorKeys(&cur);
+    if (g_monList.size() > 1) {
+      it.name = "ID_RL_VIDEO_DEV"; it.callback = (void *)&OnVideoDevice; it.id = kIdVideoDev;
+      it.values = mk; it.count = (uint32_t)g_monList.size(); it.value = (float)cur;
+      add(page, &it);
+    }
+  }
   it.name = "ID_RL_WINMODE"; it.callback = (void *)&OnWinMode; it.id = kIdWinMode;
   it.values = kWinModeKeys; it.count = display::M_COUNT; it.value = (float)display::g_mode;
   add(page, &it);

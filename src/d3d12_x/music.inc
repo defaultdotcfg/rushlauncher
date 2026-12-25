@@ -193,7 +193,10 @@ static void HookSetState(uint8_t *mgr, int state) {
   g_trueSetState(mgr, state);
 }
 
+static volatile ULONGLONG g_duckT0 = 0;
+
 static void SetPaused(LONG on, const char *why) {
+  if (on) g_duckT0 = GetTickCount64();
   if (InterlockedExchange(&g_ducked, on) != on) {
     log_line("[music] %s: %s (%.1f s)\r\n", why, on ? "paused" : "resumed", (GetTickCount64() - g_t0) / 1000.0);
     if (g_wake) SetEvent(g_wake);
@@ -376,6 +379,10 @@ static DWORD WINAPI PlayerThread(void *) {
   int failsInRow = 0;
   for (;;) {
     WaitForSingleObject(g_wake, kTick);
+    // A page that ducks the music in the menus (a gear crate opening) lasts seconds; when its "close" never
+    // reaches the hook the track would stay paused for good. The race's pause menu is not affected.
+    if (g_ducked && (g_state == 1 || g_state == 2) && GetTickCount64() - g_duckT0 > 20000)
+      SetPaused(0, "music duck expired");
     const bool wanted = Wanted();
     spotify::g_selected = g_enabled == 2;
     spotify::g_want = g_enabled == 2 && wanted;

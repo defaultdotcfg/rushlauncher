@@ -49,6 +49,9 @@ static int g_corner = 2;       // 0 TL, 1 TR, 2 BL, 3 BR
 static float g_scale = 1.0f;
 static DWORD g_holdMs = 6000;
 static int g_opacity = 100;
+// [Overlay] Opacity lowers the background of a balloon only; its text, icons and bars keep full opacity
+// (the fade in/out still applies to everything).
+static BYTE BgAlpha(int base) { return (BYTE)(base * g_opacity / 100); }
 // In-game mode (default): the card is drawn into the game's own back buffer right before Present
 // (overlay_gpu.inc); this thread only renders it into a bitmap and animates position/alpha.
 // InGame=0 keeps the old click-through window on top of the game.
@@ -227,7 +230,7 @@ static void DrawMusic(Gdiplus::Graphics &g, const Card &c, Gdiplus::Bitmap *art,
   g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
   GraphicsPath bg;
   RoundRect(bg, 0.5f, 0.5f, (float)w - 1.0f, (float)h - 1.0f, ((float)h - 1.0f) / 2);
-  SolidBrush fill(Color(236, 14, 16, 22));
+  SolidBrush fill(Color(BgAlpha(236), 14, 16, 22));
   g.FillPath(&fill, &bg);
 
   const float pad = 6.0f * s, d = (float)h - pad * 2, cx = pad + d / 2, cy = pad + d / 2;
@@ -281,9 +284,9 @@ static void DrawAchievement(Gdiplus::Graphics &g, const Card &c, Gdiplus::Bitmap
   const Color accent(c.accent);
   GraphicsPath bg;
   RoundRect(bg, 1.0f, 1.0f, (float)w - 2.0f, (float)h - 2.0f, 4.0f * s);
-  SolidBrush fill(Color(246, 22, 20, 18));
+  SolidBrush fill(Color(BgAlpha(246), 22, 20, 18));
   g.FillPath(&fill, &bg);
-  SolidBrush tint(Color(64, accent.GetR(), accent.GetG(), accent.GetB()));
+  SolidBrush tint(Color(BgAlpha(64), accent.GetR(), accent.GetG(), accent.GetB()));
   g.FillRectangle(&tint, 2.0f, 2.0f, (float)h - 2.0f, (float)h - 4.0f);
   Pen edge(accent, 2.0f * s);
   g.DrawPath(&edge, &bg);
@@ -384,7 +387,7 @@ static void UpdatePills() {
       const int a = alpha[i];
       GraphicsPath bg;
       RoundRect(bg, x + 0.5f, y + 0.5f, wide[i] - 1.0f, ph - 1.0f, (ph - 1.0f) / 2);
-      SolidBrush fill(Color((BYTE)(a * 215 / 255), 14, 16, 22)), dot(Color((BYTE)a, 61, 220, 132)), text(Color((BYTE)a, 232, 235, 244));
+      SolidBrush fill(Color((BYTE)(a * BgAlpha(215) / 255), 14, 16, 22)), dot(Color((BYTE)a, 61, 220, 132)), text(Color((BYTE)a, 232, 235, 244));
       g.FillPath(&fill, &bg);
       g.FillEllipse(&dot, x + 13.0f * s, y + ph / 2 - 4.0f * s, 8.0f * s, 8.0f * s);
       g.DrawString(pills[i].text.c_str(), -1, &font, Gdiplus::RectF(x + 27.0f * s, y, wide[i] - 33.0f * s, ph), &sf, &text);
@@ -396,7 +399,7 @@ static void UpdatePills() {
   f.w = iw; f.h = ih; f.x = bw - iw - (int)(bw * 0.025f); f.y = bottom - ih;
   ++f.gen;
   ReleaseSRWLockExclusive(&g_fLock);
-  f.alpha = 255 * g_opacity / 100;
+  f.alpha = 255;
   f.vis = 1;
 }
 
@@ -630,7 +633,6 @@ static DWORD WINAPI Thread(void *) {
     BYTE alpha = 255;
     if (age < kIn) { float t = (float)age / kIn; slide = 1.0f - (1.0f - t) * (1.0f - t); alpha = (BYTE)(255 * t); }
     else if (age > g_holdMs) { float t = (float)(age - g_holdMs) / kOut; alpha = (BYTE)(255 * (1.0f - t)); }
-    alpha = (BYTE)(alpha * g_opacity / 100);
     const bool right = g_corner == 1 || g_corner == 3, bottom = g_corner >= 2;
     const int off = (int)((1.0f - slide) * (w * 0.35f));
     int x = right ? cr.right - w - (int)margin + off : cr.left + (int)((cr.right - cr.left) * 0.06f) - off;   // aligned with the menu button prompts

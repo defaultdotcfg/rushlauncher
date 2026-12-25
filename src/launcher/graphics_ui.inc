@@ -123,6 +123,21 @@ static void GfxEnableRows()
     EnableWindow(g_hGfxCombo[GR_SHARP], ups == 1);
 }
 
+// The size the game renders at for an option, shown beside it: the output size times the option's scale (the same
+// factors the game uses: gfx_options.inc kPctScale / kUpsScale). 0 = no size for this entry (Custom).
+static const float kGfxPctScale[8] = {0.5f, 0.6667f, 0.75f, 0.8333f, 1.0f, 1.25f, 1.5f, 2.0f};
+static const float kGfxUpsScale[6] = {0.0f, 0.33334f, 0.5f, 0.58f, 0.66667f, 1.0f};
+static bool GfxRenderSize(int row, int v, int *w, int *h)
+{
+    float s = 0.0f;
+    if (row == GR_RES && v >= 0 && v < 8) s = kGfxPctScale[v];
+    else if (row == GR_UPSMODE && v >= 0 && v < 6) s = kGfxUpsScale[v];
+    if (s <= 0.0f || g_config.width <= 0 || g_config.height <= 0) return false;
+    *w = ((int)(g_config.width * s + 0.5f) + 1) & ~1;
+    *h = ((int)(g_config.height * s + 0.5f) + 1) & ~1;
+    return true;
+}
+
 // (Re)fills the combos in the launcher language; fromConfig = select the values in g_config, else keep the selection.
 static void GfxFill(bool fromConfig)
 {
@@ -133,7 +148,14 @@ static void GfxFill(bool fromConfig)
         int sel = fromConfig ? -1 : (int)SendMessageW(c, CB_GETCURSEL, 0, 0);
         if (sel < 0) sel = GfxIndexFromConfig(i);
         SendMessageW(c, CB_RESETCONTENT, 0, 0);
-        for (int v = 0; v < kGfxRows[i].count; ++v) SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)kGfxRows[i].vals[v].t[g_uiLang]);
+        for (int v = 0; v < kGfxRows[i].count; ++v)
+        {
+            wchar_t t[96];
+            int rw, rh;
+            if (GfxRenderSize(i, v, &rw, &rh)) swprintf_s(t, L"%s  (%d × %d)", kGfxRows[i].vals[v].t[g_uiLang], rw, rh);
+            else wcscpy_s(t, kGfxRows[i].vals[v].t[g_uiLang]);
+            SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)t);
+        }
         SendMessageW(c, CB_SETCURSEL, sel, 0);
         SendMessageW(c, CB_SETITEMHEIGHT, (WPARAM)-1, 24);
     }

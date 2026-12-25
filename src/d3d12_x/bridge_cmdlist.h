@@ -693,8 +693,222 @@ static uint64_t BcVsHash(void* pso) {
     ReleaseSRWLockShared(&g_PsoShaderLock);
     return h;
 }
+// ONRUSH_ROOTVA_CS=<hash>: the root arguments of the last dispatches of that CS are kept and printed in the breadcrumb dump (device removed).
+// Per-table entry state at the dispatch (tables p2..p8): 1 = tracked view with a resource, 3 = tracked null view (made on purpose),
+// 0 = untracked and all-zero raw descriptor, 2 = untracked non-zero raw descriptor (a raw write that no view call made).
+static const UINT kRvTabN = 1700;
+struct RvSnap { LONG frame; UINT gx, gy, gz; UINT8 kind[16]; UINT64 va[16], tab[16], cbv[16]; UINT c0[16][4]; void* pso; UINT8 st[7][kRvTabN]; UINT nEnt[7]; };
+static void RvScanTable(UINT64 gpu, UINT8* st, UINT* nOut) {
+    *nOut = 0; if (!gpu) return;
+    SIZE_T cpuBase = 0; UINT inc = 0, left = 0;
+    AcquireSRWLockShared(&g_descLock);
+    for (auto& h : g_descHeaps) if (h.gpu && gpu >= h.gpu && gpu < h.gpu + (UINT64)h.num * h.inc) { cpuBase = h.cpu + (SIZE_T)(gpu - h.gpu); inc = h.inc; left = (UINT)((h.gpu + (UINT64)h.num * h.inc - gpu) / h.inc); break; }
+    ReleaseSRWLockShared(&g_descLock);
+    if (!cpuBase || !inc) return;
+    const UINT n = left < kRvTabN ? left : kRvTabN;
+    for (UINT k = 0; k < n; ++k) {
+        DescInfo di = {}; const bool tr = DescTrack_Get(cpuBase + (SIZE_T)k * inc, &di);
+        uint32_t w[4] = {}; __try { memcpy(w, (const void*)(cpuBase + (SIZE_T)k * inc), 16); } __except (EXCEPTION_EXECUTE_HANDLER) { w[0] = 0xDEADBEEF; }
+        st[k] = tr ? (di.res ? 1 : 3) : ((w[0] | w[1] | w[2] | w[3]) ? 2 : 0);
+    }
+    *nOut = n;
+}
+// ===== ONRUSH_DESCMUT_DIAG=1 (needs ONRUSH_ROOTVA_CS): do the descriptor tables of that CS change between recording, submit and fence completion? =====
+static bool DmOn() { static const bool v = GetEnvironmentVariableA("ONRUSH_DESCMUT_DIAG", nullptr, 0) > 0; return v; }
+struct DmTab { SIZE_T cpu; UINT inc, n; int param; std::vector<uint32_t> h; };
+struct DmRec { LONG id, frame; UINT64 fv; bool reported; std::vector<DmTab> tabs; };
+static SRWLOCK g_dmLock = SRWLOCK_INIT;
+static std::unordered_map<void*, DmRec> g_dmPending;
+static std::vector<DmRec> g_dmStaged, g_dmFlight;
+static ID3D12Fence* g_dmFence = nullptr; static UINT64 g_dmFv = 0; static LONG g_dmId = 0;
+static uint32_t DmHash(SIZE_T cpu, UINT inc) {
+    uint32_t h = 2166136261u; const UINT w = (inc < 32 ? inc : 32) / 4;
+    __try { const uint32_t* p = (const uint32_t*)cpu; for (UINT i = 0; i < w; ++i) { h ^= p[i]; h *= 16777619u; } } __except (EXCEPTION_EXECUTE_HANDLER) { h = 0xDEADBEEFu; }
+    return h;
+}
+static bool DmLocate(UINT64 gpu, SIZE_T* cpuBase, UINT* inc, UINT* left) {
+    bool ok = false;
+    AcquireSRWLockShared(&g_descLock);
+    for (auto& h : g_descHeaps) if (h.gpu && gpu >= h.gpu && gpu < h.gpu + (UINT64)h.num * h.inc) { *cpuBase = h.cpu + (SIZE_T)(gpu - h.gpu); *inc = h.inc; *left = (UINT)((h.gpu + (UINT64)h.num * h.inc - gpu) / h.inc); ok = true; break; }
+    ReleaseSRWLockShared(&g_descLock);
+    return ok;
+}
+static void DmRecordDispatch(BridgeCommandList* self) {   // called at the recording of a dispatch of the target CS
+    extern volatile LONG g_rtLogFrame;
+    DmRec r = {}; r.frame = g_rtLogFrame;
+    for (int p = 2; p <= 8; ++p) {
+        if (p == 5 || p == 7 || t_cKind[p] != 1 || !t_ctab[p]) continue;   // p5/p7: sampler tables
+        SIZE_T cpu = 0; UINT inc = 0, left = 0; if (!DmLocate(t_ctab[p], &cpu, &inc, &left)) continue;
+        DmTab t = { cpu, inc, left < kRvTabN ? left : kRvTabN, p, {} }; t.h.resize(t.n);
+        for (UINT k = 0; k < t.n; ++k) t.h[k] = DmHash(cpu + (SIZE_T)k * inc, inc);
+        r.tabs.push_back(std::move(t));
+    }
+    AcquireSRWLockExclusive(&g_dmLock); g_dmPending[(void*)self] = std::move(r); ReleaseSRWLockExclusive(&g_dmLock);
+}
+// Compares the table contents now against the recorded hashes; logs and returns the number of changed entries.
+static UINT DmCompare(const DmRec& r, const char* when, bool log) {
+    UINT total = 0;
+    for (auto& t : r.tabs) {
+        UINT nd = 0; char first[120]; int w = 0; first[0] = 0;
+        for (UINT k = 0; k < t.n; ++k) if (DmHash(t.cpu + (SIZE_T)k * t.inc, t.inc) != t.h[k]) { if (nd < 10 && w < 100) w += sprintf_s(first + w, sizeof(first) - w, "%u ", k); ++nd; }
+        if (nd && log) log_line("[descmut] %s: sub #%ld (recorded at frame %ld) table p%d: %u of %u entries changed, first: %s\r\n", when, (long)r.id, (long)r.frame, t.param, nd, t.n, first);
+        total += nd;
+    }
+    return total;
+}
+static bool DmRemoved() { return g_dmFence && g_dmFence->GetCompletedValue() == ~0ull; }   // device removed: every fence reads as completed
+static bool DmDone(const DmRec& r) { return g_dmFence && !DmRemoved() && g_dmFence->GetCompletedValue() >= r.fv; }
+static void DmBeforeSubmit(BridgeCommandList* list) {
+    if (!DmOn()) return;
+    DmRec r; AcquireSRWLockExclusive(&g_dmLock);
+    auto it = g_dmPending.find((void*)list);
+    if (it == g_dmPending.end()) { ReleaseSRWLockExclusive(&g_dmLock); return; }
+    r = std::move(it->second); g_dmPending.erase(it); r.id = ++g_dmId; ReleaseSRWLockExclusive(&g_dmLock);
+    static volatile LONG s_n = 0; const UINT d = DmCompare(r, "PRE-SUBMIT mutation (recording -> submit)", InterlockedIncrement(&s_n) <= 40);
+    static volatile LONG s_ok = 0; if (!d && InterlockedIncrement(&s_ok) <= 3) log_line("[descmut] sub #%ld (frame %ld) unchanged between recording and submit\r\n", (long)r.id, (long)r.frame);
+    AcquireSRWLockExclusive(&g_dmLock); g_dmStaged.push_back(std::move(r)); ReleaseSRWLockExclusive(&g_dmLock);
+}
+static void DmWrite(SIZE_T cpu, SIZE_T bytes, const char* what, void* ret) {
+    if (!TryAcquireSRWLockShared(&g_dmLock)) return;
+    static volatile LONG s_n = 0; static const uintptr_t exe = (uintptr_t)GetModuleHandleW(nullptr);
+    for (auto& r : g_dmFlight) for (auto& t : r.tabs) {
+        const SIZE_T lo = t.cpu, hi = t.cpu + (SIZE_T)t.n * t.inc; if (cpu >= hi || cpu + bytes <= lo) continue;
+        if (DmDone(r)) continue;
+        if (InterlockedIncrement(&s_n) <= 60) log_line("[descmut] WRITE IN FLIGHT: %s dest=%llX (%llu bytes) hits sub #%ld table p%d entry %llu (fence %llu < %llu) caller=game+0x%llX\r\n", what, (unsigned long long)cpu, (unsigned long long)bytes, (long)r.id, t.param, (unsigned long long)((cpu > lo ? cpu - lo : 0) / t.inc), (unsigned long long)(g_dmFence ? g_dmFence->GetCompletedValue() : 0), (unsigned long long)r.fv, (unsigned long long)((uintptr_t)ret - exe));
+    }
+    ReleaseSRWLockShared(&g_dmLock);
+}
+static void DmAfterSubmit(ID3D12CommandQueue* q) {
+    if (!DmOn()) return;
+    AcquireSRWLockExclusive(&g_dmLock);
+    if (g_dmFlight.empty() && g_dmStaged.empty()) { ReleaseSRWLockExclusive(&g_dmLock); return; }
+    if (DmRemoved()) { ReleaseSRWLockExclusive(&g_dmLock); return; }   // keep the records for the dump
+    for (size_t i = 0; i < g_dmFlight.size();) {   // drop completed, check the others for a changed table
+        DmRec& r = g_dmFlight[i];
+        if (DmDone(r)) { g_dmFlight.erase(g_dmFlight.begin() + i); continue; }
+        if (!r.reported) { static volatile LONG s_n = 0; if (DmCompare(r, "IN-FLIGHT mutation (submitted, fence not completed)", false) && !DmDone(r)) { r.reported = true; if (InterlockedIncrement(&s_n) <= 40) { log_line("[descmut] fence completed=%llu < %llu\r\n", (unsigned long long)g_dmFence->GetCompletedValue(), (unsigned long long)r.fv); DmCompare(r, "IN-FLIGHT mutation (submitted, fence not completed)", true); } } }
+        ++i;
+    }
+    if (!g_dmStaged.empty() && q) {
+        if (!g_dmFence) { ID3D12Device* dev = nullptr; if (SUCCEEDED(q->GetDevice(__uuidof(ID3D12Device), (void**)&dev)) && dev) { dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), (void**)&g_dmFence); dev->Release(); } }
+        if (g_dmFence && SUCCEEDED(q->Signal(g_dmFence, ++g_dmFv))) { for (auto& r : g_dmStaged) { r.fv = g_dmFv; g_dmFlight.push_back(std::move(r)); } }
+        g_dmStaged.clear();
+        if (g_dmFlight.size() > 16) g_dmFlight.erase(g_dmFlight.begin(), g_dmFlight.end() - 16);
+    }
+    g_dmWriteFn = &DmWrite; g_dmActive = (LONG)g_dmFlight.size();
+    ReleaseSRWLockExclusive(&g_dmLock);
+}
+// ===== used descriptor entries of 68d3fc11 (ONRUSH_LIFETIME_DIAG=1 + ONRUSH_ROOTVA_CS): class of every entry the shader declares =====
+// Spans come from the root signature of 68d3fc11 and the registers its translated HLSL declares (samplers and unused spaces left out).
+struct LtSpan { int p; UINT a, b; char t; };
+static const LtSpan kLtSpans[] = { {2,0,0,'C'}, {2,1,30,'S'}, {2,33,44,'S'}, {2,45,51,'U'}, {2,53,59,'S'}, {3,0,0,'C'}, {3,7,8,'S'}, {3,9,10,'U'}, {3,17,17,'S'}, {4,1312,1663,'S'}, {6,0,14,'S'}, {6,19,20,'S'}, {6,21,21,'C'} };
+int Life_Query(void *res, long *born, long *ended, unsigned long long *w, unsigned *h, int *dim, int *fmt, unsigned *dp);   // onrush_d3d12_x.cpp
+// 'F' destroyed, 'P' parked (game released it, still alive), 'N' tracked null view, 'Z' never written (all zero), 'R' raw non-zero untracked, '0' CBV address 0, 'u' resource not seen by the lifetime map, '.' ok
+static char LtClass(SIZE_T cpu, UINT inc, char kind, char* detail, size_t dn) {
+    detail[0] = 0;
+    if (kind == 'C') {
+        UINT64 va = 0; bool found = false;
+        AcquireSRWLockShared(&g_descLock); auto it = g_cbvVa.find(cpu); if (it != g_cbvVa.end()) { found = true; va = it->second; } ReleaseSRWLockShared(&g_descLock);
+        if (found) return va ? '.' : '0';
+    } else {
+        DescInfo di = {};
+        if (DescTrack_Get(cpu, &di)) {
+            if (!di.res) return 'N';
+            long born = 0, ended = 0; unsigned long long w = 0; unsigned h = 0, dp = 0; int dim = 0, fmt = 0;
+            const int st = Life_Query(di.res, &born, &ended, &w, &h, &dim, &fmt, &dp);
+            if (st == 3 || st == 2) { sprintf_s(detail, dn, "res=%p %s since frame %ld (born %ld) dim=%d %llux%ux%u DXGI_FORMAT=%d", (void*)di.res, st == 3 ? "DESTROYED" : "PARKED", ended, born, dim, w, h, dp, fmt); return st == 3 ? 'F' : 'P'; }
+            return st == 0 ? 'u' : '.';
+        }
+    }
+    uint32_t w[8] = {}; bool ok = true; __try { memcpy(w, (const void*)cpu, inc < 32 ? inc : 32); } __except (EXCEPTION_EXECUTE_HANDLER) { ok = false; }
+    if (!ok) return 'R';
+    uint32_t o = 0; for (int i = 0; i < 8; ++i) o |= w[i];
+    return o ? 'R' : 'Z';
+}
+// ---- ONRUSH_LIVE_PIN=p4: the p4 tables (GPU handles) bound by the target CS in the last frames; their slots 1312..1663 are read live by DeferReleaseTick ----
+void LivePin_DumpDestroyed();   // onrush_d3d12_x.cpp
+struct LpTab { UINT64 gpu; LONG frame; };
+static LpTab g_lpTabs[4]; static SRWLOCK g_lpLock = SRWLOCK_INIT;
+static unsigned long long LpCsHash() { static unsigned long long h = 0; if (!h) { char e[40]; h = GetEnvironmentVariableA("ONRUSH_LIVE_PIN_CS", e, sizeof(e)) > 0 ? _strtoui64(e, nullptr, 16) : 0x68d3fc11f6164e72ull; } return h; }
+static void LpRecordTab(UINT64 gpu) {
+    const LONG f = g_deferFrame; AcquireSRWLockExclusive(&g_lpLock);
+    int idx = -1, old = 0; for (int i = 0; i < 4; ++i) { if (g_lpTabs[i].gpu == gpu) { idx = i; break; } if (g_lpTabs[i].frame < g_lpTabs[old].frame) old = i; }
+    if (idx < 0) idx = old; g_lpTabs[idx].gpu = gpu; g_lpTabs[idx].frame = f;
+    ReleaseSRWLockExclusive(&g_lpLock);
+}
+int LivePin_ScanP4(std::unordered_set<ID3D12Resource*>& out) {
+    LpTab t[4]; AcquireSRWLockShared(&g_lpLock); memcpy(t, g_lpTabs, sizeof(t)); ReleaseSRWLockShared(&g_lpLock);
+    const LONG f = g_deferFrame; int n = 0;
+    for (auto& e : t) {
+        if (!e.gpu || f - e.frame > 600) continue;   // old tables are dropped, the active range follows the latest dispatches
+        SIZE_T base = 0; UINT inc = 0, left = 0; if (!DmLocate(e.gpu, &base, &inc, &left)) continue;
+        for (UINT k = 1312; k <= 1663 && k < left; ++k) { DescInfo di; if (DescTrack_Get(base + (SIZE_T)k * inc, &di) && di.res) { out.insert(di.res); ++n; } }
+    }
+    return n;
+}
+// per recorded dispatch of the target CS: counts of destroyed/parked entries in the used spans, and which entries changed class
+static void LtStep(const RvSnap& r) {
+    static std::unordered_map<unsigned, char> prev; static LONG nDisp = 0, lastF = -1, lastP = -1, lastLogged = 0; ++nDisp;
+    int cF = 0, cP = 0, cN = 0, cOk = 0; std::vector<std::string> ev;
+    for (const LtSpan& sp : kLtSpans) {
+        if (!r.tab[sp.p]) continue;
+        SIZE_T base = 0; UINT inc = 0, left = 0; if (!DmLocate(r.tab[sp.p], &base, &inc, &left) || sp.b >= left) continue;
+        for (UINT i = sp.a; i <= sp.b; ++i) {
+            char d[200]; const char c = LtClass(base + (SIZE_T)i * inc, inc, sp.t, d, sizeof(d));
+            cF += c == 'F'; cP += c == 'P'; cN += c == 'N'; cOk += c == '.';
+            const unsigned key = (unsigned)sp.p * 4096 + i; auto it = prev.find(key); const char was = it == prev.end() ? '.' : it->second;
+            if ((c == 'F' || c == 'P') && c != was) { char b[300]; sprintf_s(b, "p%d[%u] %c->%c %s", sp.p, i, was, c, d); ev.push_back(b); }
+            prev[key] = c;
+        }
+    }
+    const bool changed = cF != lastF || cP != lastP;
+    if (changed || nDisp <= 3 || nDisp - lastLogged >= 120) {
+        lastLogged = nDisp; lastF = cF; lastP = cP;
+        log_line("%s[lt-step] dispatch #%ld frame %ld: F=%d P=%d N=%d ok=%d%s\r\n", "", (long)nDisp, (long)r.frame, cF, cP, cN, cOk, changed ? " (changed)" : "");
+        for (auto& e : ev) log_line("%s[lt-step]   new %s\r\n", "", e.c_str());
+    }
+}
+static void LtDump(const RvSnap& r) {
+    log_line("[lifetime] classification of the entries 68d3fc11 declares (tables of the last recorded dispatch, frame %ld). F destroyed, P parked, N null view, Z never written, R raw untracked, 0 CBV VA 0, u unknown resource, . ok\r\n", (long)r.frame);
+    for (const LtSpan& sp : kLtSpans) {
+        if (!r.tab[sp.p]) continue;
+        SIZE_T base = 0; UINT inc = 0, left = 0; if (!DmLocate(r.tab[sp.p], &base, &inc, &left) || sp.b >= left) { log_line("[lifetime] p%d: table not located\r\n", sp.p); continue; }
+        char cls[512]; UINT n = sp.b - sp.a + 1; UINT cnt[256] = {}; bool bad = false;
+        for (UINT k = 0; k < n; ++k) {
+            char d[200]; const char c = LtClass(base + (SIZE_T)(sp.a + k) * inc, inc, sp.t, d, sizeof(d));
+            if (k < sizeof(cls) - 1) cls[k] = c; ++cnt[(unsigned char)c];
+            if (c == 'F' || c == 'P' || c == '0') { bad = true; log_line("[lifetime]   p%d entry %u (%c): %s\r\n", sp.p, sp.a + k, sp.t, c == '0' ? "CBV with address 0" : d); }
+        }
+        cls[n < sizeof(cls) - 1 ? n : sizeof(cls) - 1] = 0;
+        log_line("[lifetime] p%d [%u..%u] %c: ok=%u Z=%u N=%u R=%u F=%u P=%u 0=%u u=%u %s\r\n", sp.p, sp.a, sp.b, sp.t, cnt['.'], cnt['Z'], cnt['N'], cnt['R'], cnt['F'], cnt['P'], cnt['0'], cnt['u'], bad ? "(listed above)" : "");
+        log_line("[lifetime]    %s\r\n", cls);   // full map of the span, no truncation
+    }
+}
+static void DmDump() {
+    if (!DmOn() || !TryAcquireSRWLockShared(&g_dmLock)) return;
+    log_line("[descmut] at dump: %zu submission(s) tracked in flight, fence issued=%llu removed=%d\r\n", g_dmFlight.size(), (unsigned long long)g_dmFv, (int)DmRemoved());
+    for (auto& r : g_dmFlight) { log_line("[descmut]   sub #%ld frame %ld fv=%llu done=%d reported=%d\r\n", (long)r.id, (long)r.frame, (unsigned long long)r.fv, (int)DmDone(r), (int)r.reported); DmCompare(r, "AT DUMP vs recording", true); }
+    ReleaseSRWLockShared(&g_dmLock);
+}
+static void RvPrintTables(const RvSnap& r) {
+    for (int t = 0; t < 7; ++t) {
+        const UINT n = r.nEnt[t]; if (!n) continue;
+        UINT cnt[4] = {}; for (UINT k = 0; k < n; ++k) ++cnt[r.st[t][k] & 3];
+        char head[80]; const UINT m = n < 64 ? n : 64; for (UINT k = 0; k < m; ++k) head[k] = ".0?n"[r.st[t][k] == 1 ? 0 : r.st[t][k] == 0 ? 1 : r.st[t][k] == 2 ? 2 : 3]; head[m] = 0;
+        char bad[160]; int w = 0; bad[0] = 0; int nb = 0;
+        for (UINT k = 0; k < n && nb < 12 && w < 140; ++k) if (r.st[t][k] == 0 || r.st[t][k] == 2) { w += sprintf_s(bad + w, sizeof(bad) - w, "%u:%c ", k, r.st[t][k] == 0 ? '0' : '?'); ++nb; }
+        log_line("[rootva-last]   table p%d scanned=%u tracked=%u tracked-null=%u zero-untracked=%u raw-untracked=%u first64=%s bad=%s\r\n", t + 2, n, cnt[1], cnt[3], cnt[0], cnt[2], head, bad);
+    }
+}
+static RvSnap g_rvRing[8]; static volatile LONG g_rvNext = 0;
 static void DumpBreadcrumbs() {
     log_line("[bc] dump start buf=%p next=%ld\r\n", (void*)g_bcBuf, (long)g_bcNext);
+    { const LONG n = g_rvNext; for (LONG i = n > 8 ? n - 8 : 0; i < n; ++i) { const RvSnap& r = g_rvRing[i & 7];
+        log_line("[rootva-last] #%ld frame=%ld pso=%p groups=%u,%u,%u\r\n", (long)i, (long)r.frame, r.pso, r.gx, r.gy, r.gz);
+        for (int p = 0; p < 16; ++p) if (r.kind[p]) log_line("[rootva-last]   p%d kind=%u va=%llX tab=%llX cbv=%llX const=%08X %08X %08X %08X\r\n", p, (unsigned)r.kind[p], (unsigned long long)r.va[p], (unsigned long long)r.tab[p], (unsigned long long)r.cbv[p], r.c0[p][0], r.c0[p][1], r.c0[p][2], r.c0[p][3]);
+        RvPrintTables(r); }
+    DmDump();
+    { static const bool lt = GetEnvironmentVariableA("ONRUSH_LIFETIME_DIAG", nullptr, 0) > 0; if (lt && g_rvNext > 0) LtDump(g_rvRing[(g_rvNext - 1) & 7]); } LivePin_DumpDestroyed(); }
     if (!g_bcBuf) return;
     LONG last = g_bcNext & 0x7FFFFFFF;
     LONG lastDone[4] = { 0, 0, 0, 0 }; int inflight = 0;
@@ -784,6 +998,14 @@ static void STDMETHODCALLTYPE BridgeCmdList_Dispatch(
       if (s_cc && t_lastPso && g_pfnLogCbvDump && (unsigned long long)BcPsoHash(t_lastPso) == s_cc) { static LONG s_every = -1; if (s_every < 0) { char e2[16] = {}; s_every = GetEnvironmentVariableA("ONRUSH_CBV_EVERY", e2, sizeof(e2)) > 0 ? atol(e2) : 0; } LONG k = InterlockedIncrement(&s_ccn); if (k <= 2 || (s_every > 0 && k % s_every == 0)) { g_pfnLogCbvDump(t_ccbv); memcpy((void*)g_ccSaved, t_ccbv, sizeof(g_ccSaved)); g_ccSavedSet = 1; } } }
     { static unsigned long long s_rv = (unsigned long long)-1; static volatile LONG s_rvn = 0;   // ONRUSH_ROOTVA_CS=<hash>: root views of that CS
       if (s_rv == (unsigned long long)-1) { char e[40]; s_rv = GetEnvironmentVariableA("ONRUSH_ROOTVA_CS", e, sizeof(e)) > 0 ? _strtoui64(e, nullptr, 16) : 0; }
+      if (s_rv && t_lastPso && (unsigned long long)BcPsoHash(t_lastPso) == s_rv) {
+        extern volatile LONG g_rtLogFrame; RvSnap& r = g_rvRing[InterlockedIncrement(&g_rvNext) - 1 & 7];
+        r.frame = g_rtLogFrame; r.gx = ThreadGroupCountX; r.gy = ThreadGroupCountY; r.gz = ThreadGroupCountZ; r.pso = t_lastPso;
+        for (int p = 0; p < 16; ++p) { r.kind[p] = t_cKind[p]; r.va[p] = t_cVa[p]; r.tab[p] = t_ctab[p]; r.cbv[p] = t_ccbv[p]; for (int k = 0; k < 4; ++k) r.c0[p][k] = t_cConst[p][k]; }
+        for (int t = 0; t < 7; ++t) RvScanTable(t_cKind[t + 2] == 1 && t + 2 != 5 && t + 2 != 7 ? t_ctab[t + 2] : 0, r.st[t], &r.nEnt[t]);   // p5/p7 are sampler tables
+        if (DmOn()) DmRecordDispatch(self);
+        { static const bool lt = GetEnvironmentVariableA("ONRUSH_LIFETIME_DIAG", nullptr, 0) > 0; if (lt) LtStep(r); } }
+    if (LivePinMode() == 1 && t_lastPso && t_cKind[4] == 1 && t_ctab[4] && (unsigned long long)BcPsoHash(t_lastPso) == LpCsHash()) LpRecordTab(t_ctab[4]);
       if (s_rv && t_lastPso && (unsigned long long)BcPsoHash(t_lastPso) == s_rv && InterlockedIncrement(&s_rvn) <= 4) { extern void RsLayoutLog(void*); RsLayoutLog((void*)t_csRs); AcquireSRWLockShared(&g_descLock); for (auto &h : g_descHeaps) log_line("[rootva] heap cpu=%llX gpu=%llX num=%u inc=%u\r\n", (unsigned long long)h.cpu, (unsigned long long)h.gpu, h.num, h.inc); ReleaseSRWLockShared(&g_descLock); }
       if (s_rv && t_lastPso && (unsigned long long)BcPsoHash(t_lastPso) == s_rv && s_rvn <= 4)
         for (int p = 0; p < 16; ++p) if (t_cKind[p]) {
@@ -1718,10 +1940,19 @@ static void STDMETHODCALLTYPE BridgeCmdList_SetGraphicsRoot32BitConstants(
         self->m_pRealCmdList->SetGraphicsRoot32BitConstants(RootParameterIndex, Num32BitValuesToSet, pSrcData, DestOffsetIn32BitValues);
 }
 
+// Diagnostic only: a root SRV/CBV whose GPU address is 0 faults the device on PC (DRED: page fault VA=0). The address is NOT replaced: it is
+// logged (first occurrences, with the PSO) so the origin of the null can be found. Opt-in: ONRUSH_NULLVA_DIAG=1.
+static D3D12_GPU_VIRTUAL_ADDRESS NullRootVa(const char* what, UINT idx) {
+    static const bool s_on = GetEnvironmentVariableA("ONRUSH_NULLVA_DIAG", nullptr, 0) > 0; static volatile LONG s_log = 0;
+    if (s_on && InterlockedIncrement(&s_log) <= 12) log_line("[nullva] root %s p=%u has address 0 (pso=%p, left as is)\r\n", what, idx, t_lastPso);
+    return 0;
+}
+
 static void STDMETHODCALLTYPE BridgeCmdList_SetComputeRootConstantBufferView(
     BridgeCommandList* self, UINT RootParameterIndex, D3D12_GPU_VIRTUAL_ADDRESS BufferLocation)
 {
     if (RootParameterIndex < 16) { t_ccbv[RootParameterIndex] = BufferLocation; t_cKind[RootParameterIndex] = 2; }
+    if (!BufferLocation) BufferLocation = NullRootVa("CBV", RootParameterIndex);
     if (self && self->m_pRealCmdList)
         self->m_pRealCmdList->SetComputeRootConstantBufferView(RootParameterIndex, BufferLocation);
 }
@@ -1731,6 +1962,8 @@ static void STDMETHODCALLTYPE BridgeCmdList_SetGraphicsRootConstantBufferView(
 {
     if (self && self->m_pRealCmdList)
         if (RootParameterIndex < 16) t_rootCbv[RootParameterIndex] = BufferLocation;
+    if (!BufferLocation) BufferLocation = NullRootVa("CBV", RootParameterIndex);
+    if (self && self->m_pRealCmdList)
         self->m_pRealCmdList->SetGraphicsRootConstantBufferView(RootParameterIndex, BufferLocation);
 }
 
@@ -1738,6 +1971,7 @@ static void STDMETHODCALLTYPE BridgeCmdList_SetComputeRootShaderResourceView(
     BridgeCommandList* self, UINT RootParameterIndex, D3D12_GPU_VIRTUAL_ADDRESS BufferLocation)
 {
     if (RootParameterIndex < 16) { t_cVa[RootParameterIndex] = BufferLocation; t_cKind[RootParameterIndex] = 3; }
+    if (!BufferLocation) BufferLocation = NullRootVa("SRV", RootParameterIndex);
     if (self && self->m_pRealCmdList)
         self->m_pRealCmdList->SetComputeRootShaderResourceView(RootParameterIndex, BufferLocation);
 }
@@ -1745,6 +1979,7 @@ static void STDMETHODCALLTYPE BridgeCmdList_SetComputeRootShaderResourceView(
 static void STDMETHODCALLTYPE BridgeCmdList_SetGraphicsRootShaderResourceView(
     BridgeCommandList* self, UINT RootParameterIndex, D3D12_GPU_VIRTUAL_ADDRESS BufferLocation)
 {
+    if (!BufferLocation) BufferLocation = NullRootVa("SRV", RootParameterIndex);
     if (self && self->m_pRealCmdList)
         self->m_pRealCmdList->SetGraphicsRootShaderResourceView(RootParameterIndex, BufferLocation);
 }

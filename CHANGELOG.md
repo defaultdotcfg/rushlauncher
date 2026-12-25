@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.4.5 — carros no ar corrigidos, opções de áudio e vídeo
+
+**Como atualizar:** o próprio launcher oferece a atualização. Também dá para descompactar este zip por cima da pasta atual.
+
+### Correções
+- **Carros no ar ou sem carroceria nos menus depois de uma corrida:** o jogo carregava alguns veículos duas vezes e a primeira cópia ficava esquecida na tela. Agora só o último carregamento monta o veículo.
+- **Travamento da placa de vídeo entre corridas:** recursos que a iluminação ainda usava eram destruídos cedo demais; agora são mantidos enquanto estiverem em uso.
+- **Proteções de memória** contra geometria solta e matrizes com lixo depois das corridas. Se algo ainda aparecer ou o jogo fechar, envie o relatório do launcher (**Ver log**).
+- **Música que não voltava** depois de abrir uma caixa de equipamento: agora volta sozinha em até 20 segundos.
+
+### Novidades
+- **Dispositivo de áudio:** escolha por onde o jogo toca, nas opções de Áudio e no menu de pausa, com ajuste de **atraso Bluetooth**.
+- **Dispositivo de vídeo:** com mais de um monitor, escolha em qual o jogo abre.
+- **Log do launcher** separado em abas, com filtro.
+- **Tela de abertura** menor, que sai assim que o jogo termina de carregar.
+- **Balões:** a opacidade agora vale só para o fundo; o texto continua nítido.
+
 ## v0.4.4 — fim de corrida mais estável e correções visuais
 
 **Como atualizar:** o próprio launcher oferece a atualização. Também dá para descompactar este zip por cima da pasta atual.

@@ -22,6 +22,8 @@ static LONG g_lastFull = M_BORDERLESS;      // where Alt+Enter goes from the win
 static HWND g_backdrop = nullptr;
 static RECT g_windowedRect = {};             // last framed window rect (empty: default size)
 static wchar_t g_modeDevice[CCHDEVICENAME] = {};  // monitor switched by Fullscreen (empty: none)
+static wchar_t g_monitorName[CCHDEVICENAME] = {};  // chosen video device ("\\.\DISPLAY2"); empty: the primary monitor / where the window is
+static bool g_defaultRectOnce = false;       // next Place centres the framed window on its monitor (the monitor was changed)
 static void (*g_onModeChanged)(LONG mode) = nullptr;  // gfx_options.inc: saves it, updates the menu row
 
 static void Init() {
@@ -34,6 +36,50 @@ static void Init() {
     for (int m = 0; m < M_COUNT; ++m)
       if (_wcsicmp(b, kModeNames[m]) == 0) g_mode = m;
   if (g_mode != M_WINDOWED) g_lastFull = g_mode;
+  // video device: ONRUSH_MONITOR, else onrush.ini [Display] Monitor
+  if (!GetEnvironmentVariableW(L"ONRUSH_MONITOR", g_monitorName, CCHDEVICENAME)) {
+    wchar_t ini[MAX_PATH] = {};
+    DWORD n = GetEnvironmentVariableW(L"ONRUSH_INI", ini, MAX_PATH);
+    if (n > 0 && n < MAX_PATH) GetPrivateProfileStringW(L"Display", L"Monitor", L"", g_monitorName, CCHDEVICENAME, ini);
+  }
+}
+
+// ---- video devices (monitors) -------------------------------------------------------------------
+struct MonitorInfo { wchar_t device[CCHDEVICENAME]; wchar_t label[64]; RECT rect; bool primary; };
+static BOOL CALLBACK EnumMonProc(HMONITOR m, HDC, LPRECT, LPARAM lp) {
+  auto *v = (std::vector<MonitorInfo> *)lp;
+  MONITORINFOEXW mi = {};
+  mi.cbSize = sizeof(mi);
+  if (!GetMonitorInfoW(m, &mi)) return TRUE;
+  MonitorInfo e = {};
+  wcscpy_s(e.device, mi.szDevice);
+  e.rect = mi.rcMonitor;
+  e.primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+  DISPLAY_DEVICEW dd = {};
+  dd.cb = sizeof(dd);
+  wchar_t name[64] = {};
+  if (EnumDisplayDevicesW(mi.szDevice, 0, &dd, 0) && dd.DeviceString[0]) wcsncpy_s(name, dd.DeviceString, _TRUNCATE);
+  swprintf_s(e.label, L"%ls", name);
+  v->push_back(e);
+  return TRUE;
+}
+// Monitors in desktop order, primary first.
+static std::vector<MonitorInfo> ListMonitors() {
+  std::vector<MonitorInfo> v;
+  EnumDisplayMonitors(nullptr, nullptr, EnumMonProc, (LPARAM)&v);
+  std::stable_sort(v.begin(), v.end(), [](const MonitorInfo &a, const MonitorInfo &b) { return a.primary && !b.primary; });
+  return v;
+}
+// The chosen video device if it is connected, else `fallback`.
+static HMONITOR ChosenMonitor(HMONITOR fallback) {
+  if (!g_monitorName[0]) return fallback;
+  struct Ctx { HMONITOR found; } ctx = {};
+  EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR m, HDC, LPRECT, LPARAM lp) -> BOOL {
+    MONITORINFOEXW mi = {}; mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(m, &mi) && _wcsicmp(mi.szDevice, g_monitorName) == 0) { ((Ctx *)lp)->found = m; return FALSE; }
+    return TRUE;
+  }, (LPARAM)&ctx);
+  return ctx.found ? ctx.found : fallback;
 }
 
 static bool SameRect(const RECT &a, const RECT &b) {
@@ -116,11 +162,12 @@ static void Place(HWND hwnd, LONG mode) {
   if (!hwnd) return;
   const UINT async = SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_FRAMECHANGED | (g_showPending ? 0 : SWP_SHOWWINDOW);   // hidden until the first frame (see EnsureDesktopWindow)
   if ((GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION && !IsIconic(hwnd)) GetWindowRect(hwnd, &g_windowedRect);
+  if (g_defaultRectOnce) { g_defaultRectOnce = false; g_windowedRect = RECT{}; }
   if (Background()) {
     log_line("[window] mode %ls (background test run: window left as it is)\r\n", kModeNames[mode]);
     return;
   }
-  HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  HMONITOR mon = ChosenMonitor(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
   if (mode == M_FULLSCREEN) SwitchMonitor(mon);
   else RestoreMonitor();
   MONITORINFO mi = {sizeof(mi)};
@@ -152,6 +199,18 @@ static void SetMode(HWND hwnd, LONG mode) {
   Place(hwnd, mode);
   if (g_onModeChanged) g_onModeChanged(mode);
   log_line("[window] mode -> %ls\r\n", kModeNames[mode]);
+}
+
+// Moves the game to another video device (menu row); `device` empty = the primary monitor.
+static void SetMonitor(HWND hwnd, const wchar_t *device) {
+  RestoreMonitor();   // a Fullscreen mode change belongs to the monitor being left
+  wcscpy_s(g_monitorName, device ? device : L"");
+  if (!g_monitorName[0]) {   // primary: name it so the choice is explicit and the window really goes there
+    for (const MonitorInfo &m : ListMonitors()) if (m.primary) { wcscpy_s(g_monitorName, m.device); break; }
+  }
+  g_defaultRectOnce = true;
+  Place(hwnd, g_mode);
+  log_line("[window] video device -> %ls\r\n", g_monitorName);
 }
 
 static void ToggleWindowed(HWND hwnd) { SetMode(hwnd, g_mode == M_WINDOWED ? g_lastFull : M_WINDOWED); }

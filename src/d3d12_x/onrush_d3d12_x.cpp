@@ -40,6 +40,8 @@
 #include <utility>
 #include <vector>
 #include <windows.h>
+#define PSAPI_VERSION 2
+#include <psapi.h>
 #include <errno.h>
 #include <windows.storage.h>
 #include <mmdeviceapi.h>
@@ -1074,7 +1076,7 @@ static HWND EnsureDesktopWindow() {
   RECT start;
   {
     MONITORINFO mi = {sizeof(mi)};
-    GetMonitorInfoW(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), &mi);
+    GetMonitorInfoW(display::ChosenMonitor(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY)), &mi);
     start = display::DefaultWindowedRect(mi.rcWork);
   }
 
@@ -6064,7 +6066,75 @@ static uint64_t Fnv1a64Fwd(const void* data, size_t n) {
   return h;
 }
 
-static void *ArenaAlloc(size_t size, size_t align = 16) {
+// Every arena block, in allocation order (= ascending offset, the arena only bumps): offset, size, caller as an offset
+// from the game exe (or from this dll with the top bit set), thread id. Lets the bad-item diagnostic say which engine call
+// made the block that holds a corrupt render item and whether another block overlaps it.
+// Allocation histories are diagnostics: opt in with ONRUSH_ALLOC_DIAG=1 (or ONRUSH_POOL_DIAG / ONRUSH_ITEM_WATCH).
+static bool AllocDiagOn() {
+  static const bool v = GetEnvironmentVariableA("ONRUSH_ALLOC_DIAG", nullptr, 0) > 0 || GetEnvironmentVariableA("ONRUSH_POOL_DIAG", nullptr, 0) > 0 || GetEnvironmentVariableA("ONRUSH_ITEM_WATCH", nullptr, 0) > 0;
+  return v;
+}
+struct ArenaRec { uint32_t off, size, caller, tid; };
+static const size_t kArenaRecMax = 6u << 20;
+static ArenaRec *g_arenaRec = nullptr;
+static volatile size_t g_arenaRecN = 0;
+static void ArenaRecord(size_t off, size_t size, uintptr_t caller) {
+  if (!AllocDiagOn()) return;
+  if (!g_arenaRec) g_arenaRec = (ArenaRec *)VirtualAlloc(nullptr, kArenaRecMax * sizeof(ArenaRec), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+  if (!g_arenaRec || g_arenaRecN >= kArenaRecMax) return;
+  static uintptr_t exe = (uintptr_t)GetModuleHandleW(nullptr), self = [] { HMODULE h = nullptr; GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)&ArenaRecord, &h); return (uintptr_t)h; }();
+  uint32_t c = caller >= exe && caller < exe + 0x4000000 ? (uint32_t)(caller - exe) : 0x80000000u | (uint32_t)(caller - self);
+  g_arenaRec[g_arenaRecN] = { (uint32_t)off, (uint32_t)size, c, GetCurrentThreadId() };
+  g_arenaRecN = g_arenaRecN + 1;
+}
+static void ArenaWho(uint64_t a, const char *what) {
+  if (!g_arenaBase || a < (uint64_t)g_arenaBase || a >= (uint64_t)g_arenaBase + g_arenaSize) { log_line("[alloc-diag] %s %p is not in the port arena\r\n", what, (void *)a); return; }
+  const uint32_t off = (uint32_t)(a - (uint64_t)g_arenaBase);
+  size_t lo = 0, hi = g_arenaRecN;
+  while (lo < hi) { size_t m = (lo + hi) / 2; if (g_arenaRec[m].off <= off) lo = m + 1; else hi = m; }
+  log_line("[alloc-diag] %s %p: arena base %p offset 0x%X, %zu blocks recorded\r\n", what, (void *)a, g_arenaBase, off, (size_t)g_arenaRecN);
+  for (size_t i = lo >= 3 ? lo - 3 : 0; i < lo + 2 && i < g_arenaRecN; ++i) {
+    const ArenaRec &r = g_arenaRec[i];
+    log_line("[alloc-diag]   %s block #%zu off=0x%X size=0x%X end=0x%llX caller=%s+0x%X tid=%u%s\r\n", i == lo - 1 ? ">>" : "  ", i, r.off, r.size,
+             (unsigned long long)r.off + r.size, (r.caller & 0x80000000u) ? "d3d12_x" : "exe", r.caller & 0x7FFFFFFFu, r.tid,
+             (i == lo - 1 && off >= r.off + r.size) ? "  (past this block: not inside any recorded block)" : "");
+  }
+}
+
+// Every free() the game makes through its CRT import (exe IAT _free_base): block address, size, frame, caller, thread.
+// FreeWho answers "was the block holding this render data already freed, and when?" for the bad-item diagnostic: a model
+// that still uses an array the engine has freed (use after free) is overwritten as soon as the heap hands it out again.
+extern volatile LONG g_rtLogFrame;
+struct FreeRec { uint64_t p; uint32_t size, frame, caller, tid; };
+static const size_t kFreeRecMax = 1u << 21;
+static FreeRec *g_freeRec = nullptr;
+static volatile LONG64 g_freeRecN = 0;
+static void FreeRecord(void *p, size_t size, uintptr_t caller) {
+  if (!AllocDiagOn()) return;
+  if (!g_freeRec) {
+    FreeRec *r = (FreeRec *)VirtualAlloc(nullptr, kFreeRecMax * sizeof(FreeRec), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (InterlockedCompareExchangePointer((void *volatile *)&g_freeRec, r, nullptr) != nullptr && r) VirtualFree(r, 0, MEM_RELEASE);
+  }
+  if (!g_freeRec) return;
+  static uintptr_t exe = (uintptr_t)GetModuleHandleW(nullptr);
+  const LONG64 n = InterlockedIncrement64(&g_freeRecN) - 1;
+  g_freeRec[n % kFreeRecMax] = { (uint64_t)p, (uint32_t)size, (uint32_t)g_rtLogFrame,
+                                 caller >= exe && caller < exe + 0x4000000 ? (uint32_t)(caller - exe) : 0x80000000u, GetCurrentThreadId() };
+}
+static void FreeWho(uint64_t a, const char *what) {
+  const LONG64 n = g_freeRecN, first = n > (LONG64)kFreeRecMax ? n - (LONG64)kFreeRecMax : 0;
+  int hits = 0;
+  for (LONG64 i = n - 1; i >= first && hits < 4; --i) {
+    const FreeRec &r = g_freeRec[i % kFreeRecMax];
+    if (a < r.p || a >= r.p + (r.size ? r.size : 1)) continue;
+    ++hits;
+    log_line("[alloc-diag] %s %p lies in a block freed by the game: block %p size 0x%X, freed at frame %u (now %ld), caller=%s+0x%X tid=%u\r\n", what,
+             (void *)a, (void *)r.p, r.size, r.frame, (long)g_rtLogFrame, (r.caller & 0x80000000u) ? "?" : "exe", r.caller & 0x7FFFFFFFu, r.tid);
+  }
+  if (!hits) log_line("[alloc-diag] %s %p: no free() of a block covering it among the last %lld (of %lld) frees\r\n", what, (void *)a, (long long)(n - first), (long long)n);
+}
+
+static void *ArenaAlloc(size_t size, size_t align = 16, uintptr_t caller = 0) {
   if (size == 0) size = 16;
   if (align < 16) align = 16;
   AcquireSRWLockExclusive(&g_arenaLock);
@@ -6087,6 +6157,7 @@ static void *ArenaAlloc(size_t size, size_t align = 16) {
       if (end <= g_arenaCommitted) {
         result = g_arenaBase + off;
         g_arenaUsed = end;
+        ArenaRecord(off, size, caller ? caller : (uintptr_t)_ReturnAddress());
       }
     }
   }
@@ -6287,7 +6358,7 @@ static void *BridgeAlloc(size_t size, void *allocator, uint64_t flags,
   if (size == 0)
     size = 16;
   // Durango's allocator hands out zeroed memory; game objects rely on it.
-  void *ptr = ArenaAlloc(size);
+  void *ptr = ArenaAlloc(size, 16, (uintptr_t)caller);
   if (g_inNativeActivationInit) {
     LONG idx = InterlockedIncrement(&g_nativeActivationAllocCount);
     HMODULE hExe = GetModuleHandleW(nullptr);
@@ -7047,11 +7118,20 @@ static PFN_WwiseSinkInit g_TrueWwiseSinkInit = nullptr;
 static uint8_t g_WwiseSinkInitTramp[64] = {};
 
 namespace music { static float OnGameMusicVolume(float value); }  // music.inc: the playlist replaces the game music
+namespace multiaudio {  // audio_devices.inc: the same mix on every output device
+static void OnMix(const float *data, UINT32 frames, bool silent);
+static bool DelayOn();
+static void DelayProcess(const float *in, float *out, UINT32 n, UINT32 ch, UINT32 rate);
+static void AfterMain(UINT32 rate);
+static UINT32 SrcRate();
+static UINT32 SrcCh();
+static void OnSinkInit(void *sink, IAudioClient *ac, void *device, UINT32 sinkChannels);
+}
 
 // Wraps a sink's IAudioRenderClient (sink+0x48) for diagnostics: ONRUSH_AUDIO_DIAG=1 logs the output's
 // peaks, ONRUSH_AUDIO_DIAG_MUTE=1 silences it.
 struct RenderClientWrap : IAudioRenderClient {
-  IAudioRenderClient *inner; volatile LONG refs = 1; int type; UINT32 chans; BYTE *last = nullptr;
+  IAudioRenderClient *inner; volatile LONG refs = 1; int type; UINT32 chans; BYTE *last = nullptr; bool primary = false;
   volatile bool silent = false; float peak = 0; double sq = 0; UINT64 frames = 0; bool diag;
   RenderClientWrap(IAudioRenderClient *i, int t, UINT32 c, bool d) : inner(i), type(t), chans(c ? c : 2), diag(d) {}
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void **pp) override {
@@ -7064,8 +7144,16 @@ struct RenderClientWrap : IAudioRenderClient {
     if (r == 0) { inner->Release(); delete this; }
     return r;
   }
+  BYTE *innerPtr = nullptr; std::vector<float> scratch; bool delayed = false;
   HRESULT STDMETHODCALLTYPE GetBuffer(UINT32 n, BYTE **pp) override {
-    HRESULT hr = inner->GetBuffer(n, pp); last = SUCCEEDED(hr) && pp ? *pp : nullptr; return hr;
+    HRESULT hr = inner->GetBuffer(n, pp); last = SUCCEEDED(hr) && pp ? *pp : nullptr;
+    delayed = false;
+    if (primary && last && multiaudio::DelayOn()) {   // the game writes into a scratch buffer; ReleaseBuffer sends it on, delayed
+      size_t need = (size_t)n * multiaudio::SrcCh();
+      if (scratch.size() < need) scratch.resize(need);
+      innerPtr = last; last = (BYTE *)scratch.data(); *pp = last; delayed = true;
+    }
+    return hr;
   }
   HRESULT STDMETHODCALLTYPE ReleaseBuffer(UINT32 n, DWORD flags) override {
     if (diag && last && !(flags & AUDCLNT_BUFFERFLAGS_SILENT)) {
@@ -7075,9 +7163,23 @@ struct RenderClientWrap : IAudioRenderClient {
       if (frames >= 48000 * 5) { log_line("[audio] diag out type=%d peak(5s)=%.4f rms=%.4f\r\n", type, peak, sqrt(sq / ((double)frames * chans + 1))); peak = 0; sq = 0; frames = 0; }
     }
     if (silent) flags |= AUDCLNT_BUFFERFLAGS_SILENT;
-    return inner->ReleaseBuffer(n, flags);
+    if (primary && last) multiaudio::OnMix((const float *)last, n, (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0);
+    if (delayed) {
+      multiaudio::DelayProcess((flags & AUDCLNT_BUFFERFLAGS_SILENT) ? nullptr : (const float *)last, (float *)innerPtr, n,
+                               multiaudio::SrcCh(), multiaudio::SrcRate());
+      flags &= ~(DWORD)AUDCLNT_BUFFERFLAGS_SILENT;
+      last = innerPtr; delayed = false;
+    }
+    HRESULT hr = inner->ReleaseBuffer(n, flags);
+    if (primary) multiaudio::AfterMain(multiaudio::SrcRate());
+    return hr;
   }
 };
+// the main sink's IAudioClient (sink+0x40) tells audio_devices.inc the format to copy
+static void ProbeMainSink(void *sink, void *device) {
+  __try { multiaudio::OnSinkInit(sink, *(IAudioClient **)((uint8_t *)sink + 0x40), device, *(UINT32 *)((uint8_t *)sink + 0x5C)); }
+  __except (EXCEPTION_EXECUTE_HANDLER) { log_line("[audio-all] sink init probe faulted\r\n"); }
+}
 static int DetourWwiseSinkInit(void *sink, void *device, void *settings, int arg4, uint8_t arg5) {
   int r = g_TrueWwiseSinkInit(sink, device, settings, arg4, arg5);
   log_line("[audio] Wwise sink init -> %d\r\n", r);
@@ -7085,9 +7187,12 @@ static int DetourWwiseSinkInit(void *sink, void *device, void *settings, int arg
   if (r != 1 || !*slot) return r;
   bool diag = GetEnvironmentVariableA("ONRUSH_AUDIO_DIAG", nullptr, 0) != 0;
   bool mute = GetEnvironmentVariableA("ONRUSH_AUDIO_DIAG_MUTE", nullptr, 0) != 0;
-  if (!diag && !mute) return r;
   static volatile LONG s_outputs = 0;
-  auto *w = new RenderClientWrap(*slot, (int)InterlockedIncrement(&s_outputs), *(UINT32 *)((uint8_t *)sink + 0x5C), diag);
+  LONG outIdx = InterlockedIncrement(&s_outputs);
+  if (outIdx == 1) ProbeMainSink(sink, device);
+  // the first output is wrapped always: it hands its mix to the extra devices when "audio devices" is chosen
+  auto *w = new RenderClientWrap(*slot, (int)outIdx, *(UINT32 *)((uint8_t *)sink + 0x5C), diag);
+  w->primary = outIdx == 1;
   *slot = w;  // the sink owns the reference it got from GetService; the wrapper now holds it
   if (mute) { w->silent = true; log_line("[audio] diag: output %d muted\r\n", w->type); }
   return r;
@@ -7370,6 +7475,7 @@ static void PatchBootDoneFlag(HMODULE hExe) {
 #include "trax.inc"   // now-playing cards for the game's own soundtrack
 #include "presence.inc"   // what the player is doing (Discord)
 #include "pause_options.inc"
+#include "audio_devices.inc"   // speaker type row: play on every output device
 #include "lan.inc"
 #include "online_card.inc"
 namespace ups { static void Install(HMODULE hExe); }   // upscaler.inc
@@ -7601,6 +7707,85 @@ static void PatchUserSlotF2C20(HMODULE hExe) {
   PatchUserSlotSite(hExe, 0xFADEE, 0xFAF01);   // exe+0xF33xx: skips like an empty slot
 }
 
+// Front-end vehicles (menu lineup). ONRUSH_FE_SINGLE_LOAD=0 turns this off.
+// exe+0x35F1B0 queues a load for a vehicle slot (main job exe+0x35F720, completion exe+0x35F9A0, which
+// builds the model and marks the slot "loaded"). On the way back to the menu the game asks some slots
+// twice ~0.2 s apart; the vehicle was shown after the first build and the second load then replaced
+// its object, leaving the shown model with no updates (cars hanging in the air / without body).
+// Here only the completion of the last queued load builds; older ones just close the job.
+typedef void (*FeQueueFn)(void *, void *, void *, void *);
+static FeQueueFn s_feQueue = nullptr;                  // exe+0x21A8E0
+static void (*s_feJobEnd)() = nullptr;                 // exe+0x11CD70, ends what the main job began
+static void (*s_feBuild)(void *) = nullptr;            // exe+0x317580
+static SRWLOCK s_feLock = SRWLOCK_INIT;
+static struct { void *slot; int queued; } s_feSlots[32];
+
+static int FeLoadCount(void *slot, int delta) {        // returns the loads still queued for the slot
+  int left = 0;
+  AcquireSRWLockExclusive(&s_feLock);
+  int at = -1;
+  for (int i = 0; i < 32; ++i) {
+    if (s_feSlots[i].slot == slot) { at = i; break; }
+    if (at < 0 && !s_feSlots[i].slot) at = i;
+  }
+  if (at >= 0) {
+    auto &e = s_feSlots[at];
+    left = (e.slot == slot ? e.queued : 0) + delta;
+    if (left < 0) left = 0;
+    e.slot = left ? slot : nullptr;                    // an idle slot frees its entry
+    e.queued = left;
+  }
+  ReleaseSRWLockExclusive(&s_feLock);
+  return left;
+}
+static void FeQueueHook(void *mainJob, void *doneJob, void *a, void *b) {
+  void *slot = ((void **)doneJob)[1];
+  const int n = FeLoadCount(slot, 1);
+  if (n > 1) log_line("[fe-load] slot %p asked again while loading (%d queued)\r\n", slot, n);
+  s_feQueue(mainJob, doneJob, a, b);
+}
+static void FeLoadDone(uint8_t *slot) {                // replaces exe+0x35F9A0
+  const int left = FeLoadCount(slot, -1);
+  if (left > 0) {
+    log_line("[fe-load] slot %p: older load not built (%d still queued)\r\n", (void *)slot, left);
+  } else {
+    *(volatile int32_t *)(slot + 0xC8) = 2;
+    s_feBuild(*(void **)(slot + 0xD0));
+  }
+  s_feJobEnd();
+}
+static void PatchFrontEndSingleLoad(HMODULE hExe) {
+  char on[4];
+  if (GetEnvironmentVariableA("ONRUSH_FE_SINGLE_LOAD", on, sizeof(on)) && on[0] == '0') return;
+  uint8_t *base = (uint8_t *)hExe, *call = base + 0x35F293, *done = base + 0x35F9A0;
+  static const uint8_t kCall[5] = { 0xE8, 0x48, 0xB6, 0xEB, 0xFF };     // call exe+0x21A8E0
+  static const uint8_t kDone[14] = { 0x48, 0x83, 0xEC, 0x28, 0xC7, 0x81, 0xC8, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00 };
+  if (memcmp(call, kCall, sizeof(kCall)) != 0 || memcmp(done, kDone, sizeof(kDone)) != 0) {
+    log_line("[fe-load] bytes differ; not patched\r\n");
+    return;
+  }
+  uint8_t *stub = (uint8_t *)AllocateNearAddress(call, 64);
+  if (!stub) return;
+  const int64_t diff = (int64_t)(stub - (call + 5));
+  if (diff < INT32_MIN || diff > INT32_MAX) return;
+  s_feQueue = (FeQueueFn)(base + 0x21A8E0);
+  s_feJobEnd = (void (*)())(base + 0x11CD70);
+  s_feBuild = (void (*)(void *))(base + 0x317580);
+  DWORD old = 0;
+  if (!VirtualProtect(stub, 64, PAGE_EXECUTE_READWRITE, &old)) return;
+  const uint64_t hook = (uint64_t)&FeQueueHook;
+  stub[0] = 0xFF; stub[1] = 0x25; memset(stub + 2, 0, 4); memcpy(stub + 6, &hook, 8);   // jmp [hook]
+  FlushInstructionCache(GetCurrentProcess(), stub, 14);
+  // completion first: with only it patched the counter stays at 0 and every load builds as before
+  if (!Install14ByteDetour(done, (void *)&FeLoadDone)) return;
+  if (!VirtualProtect(call, 5, PAGE_EXECUTE_READWRITE, &old)) return;
+  const int32_t rel = (int32_t)diff;
+  memcpy(call + 1, &rel, 4);
+  VirtualProtect(call, 5, old, &old);
+  FlushInstructionCache(GetCurrentProcess(), call, 5);
+  log_line("[fe-load] front-end vehicles: only the last queued load builds\r\n");
+}
+
 // exe+0x1EF270 (set/clear bit 0 of obj+0xC8) is called by exe+0x3AEE90 with obj = owner+0x10, which
 // can still be null while the hub menu loads after a race (crash exe+0x1E40E4). A null obj now returns 0.
 static void PatchNullGuard1E40C0(HMODULE hExe) {
@@ -7633,7 +7818,629 @@ static void PatchNullGuard1E40C0(HMODULE hExe) {
 // (0x48435C, 0xCF2E9D -> hundreds of MB past the table; crash exe+0xFD804). Only that item is skipped
 // (one record on, its group count is not trusted): ending the whole walk here left every later item undrawn
 // (cars missing from the garage and the reward screens). A walk already past the end still ends.
-static volatile LONG g_badXformSkips = 0;
+// {count, pad, item, table}: the stub below also leaves the walked item (rsi) and the transform table base (r11) of
+// the latest bad item here, so the frame loop can ask kernelx where that memory came from and whether it was released.
+static struct BadXformInfo { volatile LONG n; LONG pad; volatile uint64_t item; volatile uint64_t table; } g_badX = {};
+#define g_badXformSkips g_badX.n
+static void AllocDiag(uint64_t it, uint64_t tb) {
+  static volatile LONG s_who = 0;
+  if (GetEnvironmentVariableA("ONRUSH_NO_ALLOC_DIAG", nullptr, 0)) return;
+  if (InterlockedIncrement(&s_who) > 4) return;
+  // Where does the memory of the bad item come from? Ask kernelx (its allocation history) about the item and
+  // about the transform table it indexes, and look at the pages' current state.
+  typedef int (WINAPI *PFN_Who)(ULONG_PTR, char *, int);
+  static PFN_Who who = (PFN_Who)GetProcAddress(GetModuleHandleW(L"kernelx.dll"), "OnrushAllocWho");
+  log_line("[alloc-diag] bad item #%ld: item=%p table=%p\r\n", (long)s_who, (void *)it, (void *)tb);
+  for (int k = 0; k < 2; ++k) {
+    const uint64_t a = k ? tb : it;
+    MEMORY_BASIC_INFORMATION mbi = {};
+    if (VirtualQuery((void *)a, &mbi, sizeof(mbi)))
+      log_line("[alloc-diag] %s %p: base=%p allocBase=%p size=0x%llX state=0x%lX type=0x%lX prot=0x%lX\r\n", k ? "table" : "item", (void *)a,
+               mbi.BaseAddress, mbi.AllocationBase, (unsigned long long)mbi.RegionSize, mbi.State, mbi.Type, mbi.Protect);
+    static char buf[6000];
+    if (who && who(a, buf, sizeof(buf))) log_line("[alloc-diag] %s history:\r\n%s", k ? "table" : "item", buf);
+    ArenaWho(a, k ? "table" : "item");
+    FreeWho(a, k ? "table" : "item");
+  }
+}
+// ---- Shadow tracker of the engine's own memory pool -------------------------------------------------------------------
+// The engine keeps one ~1 GB block (descriptor {base, size} at exe+0x15225B0, a CRT malloc of size+0x20000) and hands out
+// pieces of it itself: allocation through the context allocator (exe+0x69C60), release through the dispatcher (exe+0x6A2E0).
+// Render data of one model overlaps another allocation's memory after a race, so the tracker keeps the live blocks and reports,
+// the moment it happens, a new block that overlaps a live one (and the callers of both), or a release of a pointer the pool
+// does not have live (double release / foreign pointer). ONRUSH_NO_POOL_TRACK=1 disables.
+#include <map>
+struct PoolBlk { uint64_t size; uint32_t caller, frame, tid; uint64_t ctx; };
+static std::map<uint64_t, PoolBlk> g_poolLive;
+static SRWLOCK g_poolLock = SRWLOCK_INIT;
+static uint64_t g_poolLo = 0, g_poolHi = 0;
+static volatile LONG g_poolOverlapN = 0, g_poolBadFreeN = 0;
+static uint32_t PoolRva(const void *ra) {
+  static uintptr_t exe = (uintptr_t)GetModuleHandleW(nullptr);
+  return (uintptr_t)ra >= exe && (uintptr_t)ra < exe + 0x4000000 ? (uint32_t)((uintptr_t)ra - exe) : 0x80000000u;
+}
+static bool PoolInRange(uint64_t p) {
+  if (!g_poolLo) {
+    const uint64_t *d = (const uint64_t *)((uint8_t *)GetModuleHandleW(nullptr) + 0x15225B0);
+    if (!d[0]) return false;
+    g_poolLo = d[0]; g_poolHi = d[0] + d[1] + 0x20000;
+    log_line("[pool] engine pool %p..%p (size 0x%llX)\r\n", (void *)g_poolLo, (void *)g_poolHi, (unsigned long long)d[1]);
+  }
+  return p >= g_poolLo && p < g_poolHi;
+}
+static void DumpHeapOf(void *ctx, uint32_t tag, const char *why, bool who = false);
+static void PoolTrackAlloc(void *pv, size_t sz, const void *ra, uint64_t ctx = 0) {
+  const uint64_t p = (uint64_t)pv;
+  if (!p || !sz || !PoolInRange(p)) return;
+  const PoolBlk nb = { sz, PoolRva(ra), (uint32_t)g_rtLogFrame, GetCurrentThreadId(), ctx };
+  AcquireSRWLockExclusive(&g_poolLock);
+  auto it = g_poolLive.lower_bound(p);
+  const PoolBlk *hit = nullptr; uint64_t hitAt = 0;
+  if (it != g_poolLive.end() && it->first < p + sz) { hit = &it->second; hitAt = it->first; }
+  else if (it != g_poolLive.begin()) { auto pr = std::prev(it); if (pr->first + pr->second.size > p) { hit = &pr->second; hitAt = pr->first; } }
+  // A scratch (linear) allocator is reset in one go, without releasing its blocks: the same call site getting the same address and
+  // size again is that reuse, not a defect. Everything else that overlaps a live block is reported.
+  if (hit && hitAt == p && hit->size == sz && hit->caller == nb.caller) hit = nullptr;
+  // Scratch allocators also reuse addresses with other sizes after a reset, so each (new caller, old caller) pair is logged with
+  // exponential back-off (1st, 2nd, 4th, 8th ...): the pair behind the defect shows up whenever it first fires.
+  // Model buffers (transform tables, item lists, group tables: exe+0x150CD3/0x150D13/0x150EE1/0x150FB1) are never scratch memory:
+  // an overlap involving one is always reported, no back-off.
+  if (hit && ((nb.caller >= 0x150C00 && nb.caller < 0x151100) || (hit->caller >= 0x150C00 && hit->caller < 0x151100))) {
+    static volatile LONG s_nm = 0;
+    if (nb.ctx && s_nm < 12) { DumpHeapOf((void *)nb.ctx, 0x12, "new block's context at overlap"); if (hit->ctx && hit->ctx != nb.ctx) DumpHeapOf((void *)hit->ctx, 0x12, "live block's context at overlap"); }
+    if (InterlockedIncrement(&s_nm) <= 60)
+      log_line("[pool] MODEL-BUFFER OVERLAP: new block %p+0x%llX (exe+0x%X, frame %u, tid %u, ctx %p) overlaps live block %p+0x%llX (exe+0x%X, frame %u, tid %u, ctx %p)\r\n",
+               pv, (unsigned long long)sz, nb.caller, nb.frame, nb.tid, (void *)nb.ctx, (void *)hitAt, (unsigned long long)hit->size, hit->caller, hit->frame, hit->tid, (void *)hit->ctx);
+  }
+  if (hit) {
+    static std::map<uint64_t, uint32_t> s_pairs;
+    const uint32_t n = ++s_pairs[((uint64_t)nb.caller << 32) | hit->caller];
+    if ((n & (n - 1)) == 0 && InterlockedIncrement(&g_poolOverlapN) <= 200)
+      log_line("[pool] OVERLAP #%u of this caller pair: new block %p+0x%llX (exe+0x%X, frame %u, tid %u) overlaps live block %p+0x%llX (exe+0x%X, frame %u, tid %u)\r\n",
+               n, pv, (unsigned long long)sz, nb.caller, nb.frame, nb.tid, (void *)hitAt, (unsigned long long)hit->size, hit->caller, hit->frame, hit->tid);
+  }
+  g_poolLive[p] = nb;
+  ReleaseSRWLockExclusive(&g_poolLock);
+}
+static void PoolTrackFree(void *pv, const void *ra) {
+  const uint64_t p = (uint64_t)pv;
+  if (!p || !PoolInRange(p)) return;
+  AcquireSRWLockExclusive(&g_poolLock);
+  auto it = g_poolLive.find(p);
+  if (it != g_poolLive.end()) {
+    // a freed model buffer is worth a line: who released it, and when
+    if (it->second.caller >= 0x150C00 && it->second.caller < 0x151100) {
+      static volatile LONG s_nf = 0;
+      if (InterlockedIncrement(&s_nf) <= 80 && g_rtLogFrame > 5000)
+        log_line("[pool] release of model buffer %p+0x%llX (alloc exe+0x%X frame %u) by exe+0x%X, frame %ld, tid %lu\r\n", pv, (unsigned long long)it->second.size,
+                 it->second.caller, it->second.frame, PoolRva(ra), (long)g_rtLogFrame, GetCurrentThreadId());
+    }
+    g_poolLive.erase(it);
+  } else if (InterlockedIncrement(&g_poolBadFreeN) <= 25)
+    log_line("[pool] release of %p, which the pool has no live block at (exe+0x%X, frame %ld, tid %lu)\r\n", pv, PoolRva(ra), (long)g_rtLogFrame, GetCurrentThreadId());
+  ReleaseSRWLockExclusive(&g_poolLock);
+}
+static void PoolWho(uint64_t a, const char *what) {
+  if (!PoolInRange(a)) { log_line("[alloc-diag] %s %p is outside the engine pool\r\n", what, (void *)a); return; }
+  AcquireSRWLockShared(&g_poolLock);
+  auto it = g_poolLive.upper_bound(a);
+  if (it != g_poolLive.begin()) {
+    auto pr = std::prev(it);
+    if (a < pr->first + pr->second.size)
+      log_line("[alloc-diag] %s %p is inside the live pool block %p+0x%llX (exe+0x%X, frame %u, tid %u; now frame %ld)\r\n", what, (void *)a, (void *)pr->first,
+               (unsigned long long)pr->second.size, pr->second.caller, pr->second.frame, pr->second.tid, (long)g_rtLogFrame);
+    else
+      log_line("[alloc-diag] %s %p is in NO live pool block (previous block %p+0x%llX ends below it); %zu live blocks\r\n", what, (void *)a, (void *)pr->first,
+               (unsigned long long)pr->second.size, g_poolLive.size());
+  } else log_line("[alloc-diag] %s %p is in NO live pool block (none below it)\r\n", what, (void *)a);
+  ReleaseSRWLockShared(&g_poolLock);
+}
+// The context object keeps its heaps inline: heap index = table[tag] (exe+0xEA1500, dwords), heap object = ctx + 0xF8 + index * 0x60
+// (exe+0x6A5E0 does exactly this for the release). Prints the heap's class and its first qwords.
+static uint64_t PoolCtxOf(uint64_t a) {
+  uint64_t r = 0;
+  AcquireSRWLockShared(&g_poolLock);
+  auto it = g_poolLive.upper_bound(a);
+  if (it != g_poolLive.begin()) { auto pr = std::prev(it); if (a < pr->first + pr->second.size) r = pr->second.ctx; }
+  ReleaseSRWLockShared(&g_poolLock);
+  return r;
+}
+static void DumpHeapOf(void *ctx, uint32_t tag, const char *why, bool who) {
+  if (who) {
+    __try {
+      const uintptr_t exe = (uintptr_t)GetModuleHandleW(nullptr);
+      const int idx = ((const int *)(exe + 0xEA1500))[tag];
+      uint64_t *h = (uint64_t *)((uint8_t *)ctx + 0xF8 + (size_t)idx * 0x60);
+      PoolWho((uint64_t)ctx, "heap context object"); PoolWho(h[8], "heap base"); PoolWho(h[10] ? h[10] - 1 : 0, "heap last used byte"); PoolWho(h[8] + h[9] - 1, "heap last byte");
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+  }
+  __try {
+    const uintptr_t exe = (uintptr_t)GetModuleHandleW(nullptr);
+    const int idx = ((const int *)(exe + 0xEA1500))[tag];
+    uint64_t *h = (uint64_t *)((uint8_t *)ctx + 0xF8 + (size_t)idx * 0x60);
+    void **vt = (void **)h[0];
+    log_line("[pool] heap for tag 0x%X of context %p: index %d object %p vtable exe+0x%llX [%s] methods(rva): %llX %llX %llX %llX %llX %llX; q: %llX %llX %llX %llX %llX %llX %llX %llX %llX %llX %llX %llX\r\n",
+             tag, ctx, idx, h, (unsigned long long)((uintptr_t)vt - exe), why,
+             (unsigned long long)((uintptr_t)vt[0] - exe), (unsigned long long)((uintptr_t)vt[1] - exe), (unsigned long long)((uintptr_t)vt[2] - exe),
+             (unsigned long long)((uintptr_t)vt[3] - exe), (unsigned long long)((uintptr_t)vt[4] - exe), (unsigned long long)((uintptr_t)vt[5] - exe),
+             (unsigned long long)h[1], (unsigned long long)h[2], (unsigned long long)h[3], (unsigned long long)h[4], (unsigned long long)h[5], (unsigned long long)h[6],
+             (unsigned long long)h[7], (unsigned long long)h[8], (unsigned long long)h[9], (unsigned long long)h[10], (unsigned long long)h[11], (unsigned long long)h[0]);
+  } __except (EXCEPTION_EXECUTE_HANDLER) { log_line("[pool] heap dump of context %p failed\r\n", ctx); }
+}
+typedef void *(__fastcall *PFN_PoolAlloc)(void *, size_t, uint64_t, uint64_t, uint64_t);
+typedef void (__fastcall *PFN_PoolFree)(void *, void *, uint64_t, uint64_t);
+static PFN_PoolAlloc g_origPoolAlloc = nullptr;
+static PFN_PoolFree g_origPoolFree = nullptr;
+// ---- Model slot heaps: do not hand the memory of the previous model to the next one --------------------------------------
+// Every model slot owns a small linear heap (class exe+0x13E61D0, 0xE0000 bytes, base [h+0x40], size [h+0x48], top [h+0x50]) that the
+// model loader simply rewinds to its base before it loads the next model into the slot. In the captures the model that was in the slot
+// before is still in use afterwards (its item records are rebuilt, its group table is written by the sorter at exe+0x159C46...), and the
+// new model's arrays overlap it: the new item list ends up with the old model's matrices/records written over its tail, which is the
+// garbage transform index (0x670001...) the item walker then reads: floating vehicles and garbage render items after a race.
+// The rewind is detected at the next allocation of the heap and the new generation is placed after the old one (the heap is 14 times
+// larger than one model, so both stay intact until it wraps).
+struct SlotHeapState { uint64_t heap; uint64_t lastTop, maxTop, genStart, lastGenUsed; uint64_t rewinds; };
+static SlotHeapState g_slotHeaps[64];
+static volatile LONG g_slotShifts = 0;
+static void SlotHeapAdjust(void *ctx, uint64_t tag) {
+  static const bool off = GetEnvironmentVariableA("ONRUSH_NO_SLOT_SHIFT", nullptr, 0) > 0;
+  if (off || tag > 0x40) return;
+  static const uintptr_t exe = (uintptr_t)GetModuleHandleW(nullptr);
+  __try {
+    const int idx = ((const int *)(exe + 0xEA1500))[tag];
+    uint64_t *h = (uint64_t *)((uint8_t *)ctx + 0xF8 + (size_t)idx * 0x60);
+    if (h[0] != exe + 0x13E61D0 || h[9] != 0xE0000) return;
+    uint64_t base = h[8], size = h[9], top = h[10];
+    if (top < base || top > base + size) return;
+    SlotHeapState *st = nullptr;
+    for (auto &s : g_slotHeaps) { if (s.heap == (uint64_t)h) { st = &s; break; } if (!s.heap && !st) st = &s; }
+    if (!st) return;
+    // A context can be destroyed and created again at the same address: its heap is then a fresh 0xE0000 one again.
+    // The block must stay inside the engine pool (the GPU address of its buffers is derived from it), so the heap keeps its own
+    // memory. The heap object address is reused when a context is destroyed and created again: a different base means a new heap.
+    if (st->heap != (uint64_t)h || st->lastGenUsed != base) {
+      static volatile LONG s_nh = 0;
+      if (InterlockedIncrement(&s_nh) <= 60 && GetEnvironmentVariableA("ONRUSH_BIG_DIAG", nullptr, 0) > 0)
+        log_line("[big] slot heap %p (context %p tag 0x%llX): base %p size 0x%llX top +0x%llX at frame %ld\r\n", h, ctx, (unsigned long long)tag, (void *)base, (unsigned long long)size, (unsigned long long)(top - base), (long)g_rtLogFrame);
+    if (st->heap != (uint64_t)h || st->lastGenUsed != base)       *st = SlotHeapState{ (uint64_t)h, top, top, top - base, base, 0 };
+      return;
+    }
+    if (top <= base + 0x400 && st->lastTop > base + 0x2000) {
+      // rewound to the start: a new generation begins. Place it behind the generation that just finished.
+      const uint64_t used = st->maxTop - base + 0x8000;                 // end of the finished generation (offset; the last allocation made after maxTop was read)
+      uint64_t start = (used + 0xFFF) & ~0xFFFull;
+      const uint64_t need = (used - st->genStart) * 2 > 0x20000 ? (used - st->genStart) * 2 : 0x20000;
+      if (start + need > size) start = 0;                               // no room: wrap (the oldest generation is reused)
+      // The first rewind of a heap (the load of the first race) is left alone unless ONRUSH_SLOT_SHIFT_FIRST=1: shifting it was followed by a
+      // GPU page fault at the start of the second race load in half of the runs.
+      static const bool shiftFirst = GetEnvironmentVariableA("ONRUSH_SLOT_SHIFT_FIRST", nullptr, 0) > 0;
+      if (++st->rewinds < 2 && !shiftFirst) start = 0;
+      if (start) { h[10] = base + start; InterlockedIncrement(&g_slotShifts); }
+      st->genStart = start; st->maxTop = base + start; st->lastTop = h[10];
+      static volatile LONG s_log = 0;
+      if (InterlockedIncrement(&s_log) <= 40)
+        log_line("[slot-heap] heap %p (context %p) rewound at frame %ld: new generation starts at +0x%llX (previous ended at +0x%llX)\r\n", h, ctx, (long)g_rtLogFrame,
+                 (unsigned long long)start, (unsigned long long)used);
+      return;
+    }
+    st->lastTop = top; if (top > st->maxTop) st->maxTop = top;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+// The shadow tracker, the model-buffer reports and the item watch are diagnostics (ONRUSH_POOL_DIAG=1); the slot heap fix above is not.
+static bool PoolDiagOn() { static const bool v = GetEnvironmentVariableA("ONRUSH_POOL_DIAG", nullptr, 0) > 0; return v; }
+static void SlotHeapNote(void *ctx, uint64_t tag) {   // after an allocation: remember how far the generation has grown
+  if (tag > 0x40) return;
+  static const uintptr_t exe = (uintptr_t)GetModuleHandleW(nullptr);
+  __try {
+    const int idx = ((const int *)(exe + 0xEA1500))[tag];
+    uint64_t *h = (uint64_t *)((uint8_t *)ctx + 0xF8 + (size_t)idx * 0x60);
+    if (h[0] != exe + 0x13E61D0 || h[9] != 0xE0000) return;
+    for (auto &s : g_slotHeaps) if (s.heap == (uint64_t)h) { const uint64_t t = h[10]; if (t >= h[8] && t <= h[8] + h[9]) { s.lastTop = t; if (t > s.maxTop) s.maxTop = t; } break; }
+  } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+// Diagnostic (ONRUSH_BIG_DIAG=1): big pool blocks (>= 1 MB) and the 0xE0000 slot-heap blocks, with their callers; a new block that overlaps a
+// still-live one of the list is reported with both owners.
+struct BigBlk { uint64_t p, sz; uint32_t caller, frame; uint64_t tag; bool live; uint64_t ctx; };
+static BigBlk g_big[512]; static int g_bigN = 0; static SRWLOCK g_bigLock = SRWLOCK_INIT;
+static bool BigDiagOn() { static const bool v = GetEnvironmentVariableA("ONRUSH_BIG_DIAG", nullptr, 0) > 0; return v; }
+static void BigDiagAlloc(void *pv, size_t sz, uint64_t tag, const void *ra, void *ctx) {
+  const uint64_t p = (uint64_t)pv; if (!p || !(sz >= 0x100000 || sz == 0xE0000)) return;
+  const uint32_t rva = PoolRva(ra);
+  AcquireSRWLockExclusive(&g_bigLock);
+  for (int i = 0; i < g_bigN; ++i) {
+    const BigBlk &b = g_big[i];
+    if (b.live && b.p < p + sz && p < b.p + b.sz) {
+      log_line("[big] OVERLAP: new %p+0x%zX (tag 0x%llX, exe+0x%X, frame %ld) overlaps live %p+0x%llX (tag 0x%llX, exe+0x%X, frame %u)\r\n", pv, sz, (unsigned long long)tag, rva,
+               (long)g_rtLogFrame, (void *)b.p, (unsigned long long)b.sz, (unsigned long long)b.tag, b.caller, b.frame);
+      static volatile LONG s_dump = 0;
+      if (b.tag != tag && b.tag <= 0x40 && tag <= 0x40 && InterlockedIncrement(&s_dump) <= 10) {
+        DumpHeapOf(ctx, (uint32_t)tag, "new block's heap at big overlap"); DumpHeapOf((void *)b.ctx, (uint32_t)b.tag, "live block's heap at big overlap");
+        log_line("[big] contexts: new %p live %p\r\n", ctx, (void *)b.ctx);
+      }
+    }
+  }
+  int slot = -1; for (int i = 0; i < g_bigN; ++i) if (!g_big[i].live) { slot = i; break; }
+  if (slot < 0 && g_bigN < 512) slot = g_bigN++;
+  if (slot >= 0) g_big[slot] = BigBlk{ p, sz, rva, (uint32_t)g_rtLogFrame, tag, true, (uint64_t)ctx };
+  ReleaseSRWLockExclusive(&g_bigLock);
+  log_line("[big] alloc %p+0x%zX tag 0x%llX exe+0x%X frame %ld\r\n", pv, sz, (unsigned long long)tag, rva, (long)g_rtLogFrame);
+}
+static void BigDiagFree(void *pv, const void *ra) {
+  const uint64_t p = (uint64_t)pv; if (!p) return;
+  AcquireSRWLockExclusive(&g_bigLock);
+  for (int i = 0; i < g_bigN; ++i) if (g_big[i].live && g_big[i].p == p) { g_big[i].live = false; log_line("[big] free %p+0x%llX by exe+0x%X frame %ld\r\n", pv, (unsigned long long)g_big[i].sz, PoolRva(ra), (long)g_rtLogFrame); break; }
+  ReleaseSRWLockExclusive(&g_bigLock);
+}
+// The big level arena (class exe+0x13E61D0, >64 MB, used by tags 0..8) is a stack: the loader pops it back to a marker and then reads whole
+// files into temporary buffers allocated from it. The model slot contexts of the menu live inside the same range and are still in use
+// after such a pop (their item lists get rewritten by the next race load), so the temporary file buffers (exe+0x1F6944 reads whole
+// files with memcpy) overwrite their lists: random bytes in the item records, garbage transform indices, floating vehicles.
+// Before an allocation from the arena the top is lifted over every slot heap that lives inside it.
+// Diagnostic (ONRUSH_TAG3_DIAG=1): the tag-3 blocks of 0x1CCCCC bytes are remembered; any later pool block of >= 1 MB that overlaps one of them
+// is logged with the frame, so a fault can be correlated with the moment such a block was overwritten by a temporary buffer.
+static bool Tag3Guard_On() { static const bool v = GetEnvironmentVariableA("ONRUSH_GUARD_TAG3", nullptr, 0) > 0; return v; }
+static bool Tag3Diag_On() { static const bool v = GetEnvironmentVariableA("ONRUSH_TAG3_DIAG", nullptr, 0) > 0 || Tag3Guard_On(); return v; }
+struct Tag3Blk { uint64_t p, sz; LONG frame; bool hit; };
+static Tag3Blk g_tag3[64]; static int g_tag3N = 0; static SRWLOCK g_tag3Lock = SRWLOCK_INIT;
+static void Tag3Diag(void *pv, size_t sz, uint64_t tag) {
+  static const bool on = Tag3Diag_On();
+  if (!on || !pv || !sz) return;
+  const uint64_t p = (uint64_t)pv;
+  AcquireSRWLockExclusive(&g_tag3Lock);
+  if (tag == 3 && sz == 0x1CCCCC) {
+    // a new tag-3 block over an old record replaces it (the pool hands the same range out again)
+    int slot = -1; for (int i = 0; i < g_tag3N; ++i) if (g_tag3[i].p < p + sz && p < g_tag3[i].p + g_tag3[i].sz) { slot = i; break; }
+    if (slot < 0 && g_tag3N < 64) slot = g_tag3N++;
+    if (slot >= 0) g_tag3[slot] = { p, sz, g_rtLogFrame, false };
+    static const bool logNew = GetEnvironmentVariableA("ONRUSH_TAG3_DIAG", nullptr, 0) > 0;
+    if (logNew) log_line("[tag3] block %p+0x%zX created at frame %ld (%d tracked)\r\n", pv, sz, (long)g_rtLogFrame, g_tag3N);
+  } else if (sz >= 0x100000) {
+    for (int i = 0; i < g_tag3N; ++i) if (g_tag3[i].p < p + sz && p < g_tag3[i].p + g_tag3[i].sz) {
+      log_line("[tag3] OVERLAP at frame %ld: pool block %p+0x%zX (tag 0x%llX) covers tag-3 block %p+0x%llX created at frame %ld\r\n", (long)g_rtLogFrame, pv, sz,
+               (unsigned long long)tag, (void *)g_tag3[i].p, (unsigned long long)g_tag3[i].sz, (long)g_tag3[i].frame);
+      g_tag3[i].hit = true;
+    }
+  }
+  ReleaseSRWLockExclusive(&g_tag3Lock);
+}
+static void ArenaGuard(void *ctx, uint64_t tag, size_t sz) {
+  static const bool off = GetEnvironmentVariableA("ONRUSH_NO_ARENA_GUARD", nullptr, 0) > 0;
+  if (off || tag > 0x40) return;
+  static const uintptr_t exe = (uintptr_t)GetModuleHandleW(nullptr);
+  __try {
+    const int idx = ((const int *)(exe + 0xEA1500))[tag];
+    uint64_t *h = (uint64_t *)((uint8_t *)ctx + 0xF8 + (size_t)idx * 0x60);
+    if (h[0] != exe + 0x13E61D0 || h[9] < 0x4000000) return;
+    const uint64_t lo = h[8], hi = h[8] + h[9], top = h[10];
+    if (top < lo || top > hi) return;
+    uint64_t end = 0;
+    for (auto &s : g_slotHeaps) if (s.heap && s.lastGenUsed >= lo && s.lastGenUsed + 0xE0000 <= hi) { const uint64_t e = s.lastGenUsed + 0xE0000; if (e > end) end = e; }
+    // Opt-in ONRUSH_GUARD_TAG3=1: also keep the top above the 0x1CCCCC tag-3 blocks that live inside this arena.
+    if (Tag3Guard_On()) {
+      AcquireSRWLockShared(&g_tag3Lock);
+      for (int i = 0; i < g_tag3N; ++i) if (g_tag3[i].p >= lo && g_tag3[i].p + g_tag3[i].sz <= hi) { const uint64_t e = g_tag3[i].p + g_tag3[i].sz; if (e > end) end = e; }
+      ReleaseSRWLockShared(&g_tag3Lock);
+    }
+    if (end > top && end + sz + 0x1000 < hi) {
+      h[10] = (end + 0xFFF) & ~0xFFFull;
+      static volatile LONG s_n = 0;
+      if (InterlockedIncrement(&s_n) <= 20)
+        log_line("[arena] top lifted from +0x%llX to +0x%llX over the slot heaps%s (tag 0x%llX, alloc 0x%zX) at frame %ld, arena left 0x%llX\r\n", (unsigned long long)(top - lo), (unsigned long long)(h[10] - lo), Tag3Guard_On() ? " + tag-3 blocks" : "", (unsigned long long)tag, sz, (long)g_rtLogFrame, (unsigned long long)(hi - h[10]));
+    }
+  } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+static void *__fastcall PoolAllocHook(void *a, size_t sz, uint64_t c, uint64_t d, uint64_t e) {
+  SlotHeapAdjust(a, c);
+  ArenaGuard(a, c, sz);
+  if (BigDiagOn() && c <= 0x40) {
+    __try {
+      static const uintptr_t exe = (uintptr_t)GetModuleHandleW(nullptr);
+      const int idx = ((const int *)(exe + 0xEA1500))[c];
+      uint64_t *h = (uint64_t *)((uint8_t *)a + 0xF8 + (size_t)idx * 0x60);
+      if (h[0] == exe + 0x13E61D0 && h[9] > 0x1000000) {
+        static uint64_t s_last[8][2]; static int s_n = 0; int k = -1;
+        for (int i = 0; i < s_n; ++i) if (s_last[i][0] == (uint64_t)h) k = i;
+        if (k < 0 && s_n < 8) { k = s_n++; s_last[k][0] = (uint64_t)h; s_last[k][1] = h[10]; log_line("[big] main heap %p base %p size 0x%llX\r\n", h, (void *)h[8], (unsigned long long)h[9]); }
+        if (k >= 0) {
+          if (h[10] < s_last[k][1]) log_line("[big] main heap %p rewound from +0x%llX to +0x%llX (tag 0x%llX, alloc 0x%zX) at frame %ld\r\n", h, (unsigned long long)(s_last[k][1] - h[8]), (unsigned long long)(h[10] - h[8]), (unsigned long long)c, sz, (long)g_rtLogFrame);
+          s_last[k][1] = h[10];
+        }
+      }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+  }
+  void *p = g_origPoolAlloc(a, sz, c, d, e);
+  if (!p && sz && c <= 0x40) {
+    // A slot heap that runs out of room because of the shifted generations: log it, and start again from its base (the old
+    // generations are lost, like before the fix) instead of handing a null buffer to the GPU (page fault at VA 0).
+    __try {
+      static const uintptr_t exe = (uintptr_t)GetModuleHandleW(nullptr);
+      const int idx = ((const int *)(exe + 0xEA1500))[c];
+      uint64_t *h = (uint64_t *)((uint8_t *)a + 0xF8 + (size_t)idx * 0x60);
+      static volatile LONG s_nl = 0; const LONG n = InterlockedIncrement(&s_nl);
+      if (h[0] == exe + 0x13E61D0 && h[9] == 0xE0000) {
+        if (n <= 30) log_line("[slot-heap] alloc of 0x%zX (tag 0x%llX) returned null: heap %p base %p top +0x%llX size 0x%llX at frame %ld - rewinding and retrying\r\n", sz, (unsigned long long)c, h, (void *)h[8], (unsigned long long)(h[10] - h[8]), (unsigned long long)h[9], (long)g_rtLogFrame);
+        if (sz && h[10] > h[8] + 0x400 && h[10] + sz > h[8] + h[9]) { h[10] = h[8]; p = g_origPoolAlloc(a, sz, c, d, e); }
+        for (auto &s : g_slotHeaps) if (s.heap == (uint64_t)h) { s.genStart = 0; s.maxTop = h[10]; s.lastTop = h[10]; break; }
+      } else if (n <= 30) log_line("[slot-heap] alloc of 0x%zX (tag 0x%llX) returned null in a heap of another kind (vtable exe+0x%llX)\r\n", sz, (unsigned long long)c, (unsigned long long)(h[0] - exe));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+  }
+  SlotHeapNote(a, c);
+  Tag3Diag(p, sz, c);
+  if (BigDiagOn()) BigDiagAlloc(p, sz, c, _ReturnAddress(), a);
+  if (!PoolDiagOn()) return p;
+  PoolTrackAlloc(p, sz, _ReturnAddress(), (uint64_t)a);
+  {
+    // which allocator object serves the model buffers (exe+0x150C00..0x151100)? its class and virtual table, once per object
+    const uint32_t rva = PoolRva(_ReturnAddress());
+    if (rva >= 0x150C00 && rva < 0x151100) {
+      static void *s_seenA[16]; static int s_nA = 0;
+      bool known = false; for (int i = 0; i < s_nA; ++i) if (s_seenA[i] == a) known = true;
+      if (!known && s_nA < 16) {
+        s_seenA[s_nA++] = a;
+        DumpHeapOf(a, (uint32_t)c, "first model buffer of this context");
+        __try {
+          void **vt = *(void ***)a; const uintptr_t exe = (uintptr_t)GetModuleHandleW(nullptr);
+          char b[600]; int o = 0;
+          for (int i = 0; i < 16; ++i) o += _snprintf_s(b + o, sizeof(b) - o, _TRUNCATE, " %llX", (unsigned long long)((uintptr_t)vt[i] - exe));
+          log_line("[pool] model-buffer allocator object %p (vtable exe+0x%llX) entries(rva):%s; first qwords %llX %llX %llX %llX\r\n", a, (unsigned long long)((uintptr_t)vt - exe), b,
+                   (unsigned long long)((uint64_t *)a)[1], (unsigned long long)((uint64_t *)a)[2], (unsigned long long)((uint64_t *)a)[3], (unsigned long long)((uint64_t *)a)[4]);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+      }
+    }
+  }
+  return p;
+}
+static void __fastcall PoolFreeHook(void *a, void *p, uint64_t c, uint64_t d) {
+  if (PoolDiagOn()) PoolTrackFree(p, _ReturnAddress());
+  if (BigDiagOn()) BigDiagFree(p, _ReturnAddress());
+  g_origPoolFree(a, p, c, d);
+}
+static void *PoolTrampoline(uint8_t *site, size_t n) {
+  uint8_t *stub = (uint8_t *)AllocateNearAddress(site, 64);
+  if (!stub) return nullptr;
+  DWORD old = 0;
+  VirtualProtect(stub, 64, PAGE_EXECUTE_READWRITE, &old);
+  memcpy(stub, site, n);
+  const uint64_t back = (uint64_t)(site + n);
+  stub[n] = 0xFF; stub[n + 1] = 0x25; memset(stub + n + 2, 0, 4); memcpy(stub + n + 6, &back, 8);
+  return stub;
+}
+static void PatchPoolTracker(HMODULE hExe) {
+  if (GetEnvironmentVariableA("ONRUSH_NO_POOL_TRACK", nullptr, 0)) return;
+  uint8_t *al = (uint8_t *)hExe + 0x69C60, *fr = (uint8_t *)hExe + 0x6A2E0;
+  static const uint8_t kAl[] = { 0x48, 0x83, 0xEC, 0x48, 0x48, 0x8B, 0x44, 0x24, 0x70, 0x48, 0x89, 0x44, 0x24, 0x28 };
+  static const uint8_t kFr[] = { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18 };
+  if (memcmp(al, kAl, sizeof(kAl)) || memcmp(fr, kFr, sizeof(kFr))) { log_line("[pool] allocator entry bytes differ; tracker not installed\r\n"); return; }
+  void *ta = PoolTrampoline(al, 14), *tf = PoolTrampoline(fr, 15);
+  if (!ta || !tf) return;
+  g_origPoolAlloc = (PFN_PoolAlloc)ta; g_origPoolFree = (PFN_PoolFree)tf;
+  Install14ByteDetour(al, (void *)&PoolAllocHook);
+  if (!Install14ByteDetour(fr, (void *)&PoolFreeHook)) return;
+  DWORD op = 0;
+  if (VirtualProtect(fr + 14, 1, PAGE_EXECUTE_READWRITE, &op)) { fr[14] = 0x90; VirtualProtect(fr + 14, 1, op, &op); }
+  log_line("[pool] tracking the engine pool allocator (exe+0x69C60 / exe+0x6A2E0)\r\n");
+}
+
+// Called at the entry of the item walker (exe+0x1059B0) with its first three arguments: first item, end, model. A render
+// item whose transform index is >= the model's transform count (+0x28) reads past the table. Indexes >= 0x100000 are
+// already caught by the stub below; this one also sees the smaller ones that only show up as garbage matrices
+// ([inst-guard]), and says where the model's buffers and the item array come from (see ArenaWho).
+// Who holds a pointer into [lo,hi)? Looks through the engine pool and the port arena (where the game's objects live) for 8-byte
+// values in that range and prints the slot with the qwords around it, so a stream/IO request that still points at the memory
+// shows up with its own fields. Skips slots in [skipLo,skipHi) (the model's own pointers).
+static void ScanPointersTo(uint64_t lo, uint64_t hi, const char *what, uint64_t skipLo, uint64_t skipHi) {
+  struct Rg { uint64_t a, b; const char *n; } rg[2] = { { g_poolLo, g_poolHi, "pool" }, { (uint64_t)g_arenaBase, (uint64_t)g_arenaBase + g_arenaUsed, "arena" } };
+  int hits = 0;
+  for (const Rg &r : rg) {
+    if (!r.a || r.b <= r.a) continue;
+    __try {
+      for (const uint64_t *p = (const uint64_t *)((r.a + 7) & ~7ull); (uint64_t)p + 8 <= r.b && hits < 24; ++p) {
+        const uint64_t v = *p;
+        if (v < lo || v >= hi) continue;
+        if ((uint64_t)p >= skipLo && (uint64_t)p < skipHi) continue;
+        ++hits;
+        log_line("[alloc-diag] pointer to %s (%p) held at %s %p: [-3..+3] %016llX %016llX %016llX | %016llX | %016llX %016llX %016llX\r\n", what, (void *)v, r.n, (void *)p,
+                 (unsigned long long)p[-3], (unsigned long long)p[-2], (unsigned long long)p[-1], (unsigned long long)p[0], (unsigned long long)p[1],
+                 (unsigned long long)p[2], (unsigned long long)p[3]);
+      }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+  }
+  if (!hits) log_line("[alloc-diag] nothing in the pool or arena points into %s\r\n", what);
+}
+// ---- Hardware write watch on the item records of one model (who overwrites them?) --------------------------------------
+// The first item list of 67 records (0x1920 bytes) that the item walker sees intact gets DR0..DR3 on the transform-index
+// dword of four records near its end (the damaged ones in every capture), in every thread (re-armed now and then for new
+// threads). A write logs value, rip, thread and a stack once per rip. ONRUSH_NO_ITEM_WATCH=1 disables.
+#include <tlhelp32.h>
+static uintptr_t g_iwAddr[4] = {};
+static volatile LONG g_iwHits = 0, g_iwLogged = 0;
+static LONG CALLBACK ItemWatchVeh(PEXCEPTION_POINTERS ep) {
+  if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP || !(ep->ContextRecord->Dr6 & 0xF) || !g_iwAddr[0]) return EXCEPTION_CONTINUE_SEARCH;
+  const DWORD64 d6 = ep->ContextRecord->Dr6; ep->ContextRecord->Dr6 = 0;
+  const LONG hit = InterlockedIncrement(&g_iwHits);
+  // each writing instruction is logged only a few times (the sort loop would fill the log)
+  static uintptr_t s_rips[32]; static LONG s_cnt[32]; static int s_nr = 0;
+  bool logIt = false;
+  { const uintptr_t r = (uintptr_t)ep->ContextRecord->Rip; int k = 0; for (; k < s_nr; ++k) if (s_rips[k] == r) break;
+    if (k == s_nr && s_nr < 32) { s_rips[s_nr++] = r; s_cnt[k] = 0; }
+    if (k < 32 && s_cnt[k] < 3) { ++s_cnt[k]; logIt = true; } }
+  if (logIt && g_iwLogged < 40) {
+    InterlockedIncrement(&g_iwLogged);
+    { const CONTEXT *c = ep->ContextRecord;
+      log_line("[item-watch] regs rax=%llX rbx=%llX rcx=%llX rdx=%llX rsi=%llX rdi=%llX rbp=%llX r8=%llX r9=%llX r10=%llX r11=%llX r12=%llX r13=%llX r14=%llX r15=%llX\r\n",
+               c->Rax, c->Rbx, c->Rcx, c->Rdx, c->Rsi, c->Rdi, c->Rbp, c->R8, c->R9, c->R10, c->R11, c->R12, c->R13, c->R14, c->R15);
+      int sl = (d6 & 1) ? 0 : (d6 & 2) ? 1 : (d6 & 4) ? 2 : 3;
+      {
+        // model structs among the registers: pointer fields +0x08/+0x10 (transform buffers), +0x30/+0x38 (item list), +0x28 count
+        const DWORD64 rg[] = { c->Rax, c->Rbx, c->Rcx, c->Rdx, c->Rsi, c->Rdi, c->Rbp, c->R8, c->R9, c->R10, c->R11, c->R12, c->R13, c->R14, c->R15 };
+        static const char *rn[] = { "rax","rbx","rcx","rdx","rsi","rdi","rbp","r8","r9","r10","r11","r12","r13","r14","r15" };
+        for (int k = 0; k < 15; ++k) {
+          const uint64_t v = rg[k];
+          if (v < 0x1000000 || (v >> 40) != 0x2) continue;     // port arena objects (0x2000........)
+          __try {
+            const uint64_t *m = (const uint64_t *)v;
+            if (m[6] >= g_poolLo && m[6] < g_poolHi && m[1] >= g_poolLo && m[1] < g_poolHi)
+              log_line("[item-watch] %s = %p looks like a model: transforms %p %p, count %u, items %p..%p, group table %p\r\n", rn[k], (void *)v, (void *)m[1], (void *)m[2],
+                       (unsigned)(m[5] & 0xFFFFFFFF), (void *)m[6], (void *)m[7], (void *)m[9]);
+          } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
+      }
+      { static volatile LONG s_scans = 0;
+        // owners of the table the writer indexes: who points at rbp (group table base)? (the owning model struct lives in the arena)
+        if (c->Rbp >= g_poolLo && c->Rbp < g_poolHi && InterlockedIncrement(&s_scans) <= 3) ScanPointersTo(c->Rbp, c->Rbp + 1, "the table the writer indexes (rbp)", 0, 0); }
+      PoolWho(g_iwAddr[sl], "item-watch: watched dword");
+      PoolWho(c->Rbx, "item-watch: rbx"); PoolWho(c->Rbp, "item-watch: rbp"); PoolWho(c->Rsi, "item-watch: rsi"); PoolWho(c->Rdi, "item-watch: rdi"); PoolWho(c->R10, "item-watch: r10"); }
+    int slot = (d6 & 1) ? 0 : (d6 & 2) ? 1 : (d6 & 4) ? 2 : 3;
+    HMODULE hExe = GetModuleHandleW(nullptr);
+    char bt[900]; int o = 0; void *fr[14] = {}; USHORT nf = RtlCaptureStackBackTrace(0, 14, fr, nullptr);
+    for (USHORT k = 0; k < nf; ++k) {
+      uintptr_t f = (uintptr_t)fr[k]; HMODULE m = nullptr; char nm[64] = "?";
+      if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)f, &m) && m) {
+        char full[MAX_PATH]; GetModuleFileNameA(m, full, MAX_PATH); const char *b = strrchr(full, '\\'); strncpy_s(nm, b ? b + 1 : full, _TRUNCATE);
+      }
+      o += _snprintf_s(bt + o, sizeof(bt) - o, _TRUNCATE, " %s+%llX", nm, (unsigned long long)(f - (uintptr_t)(m ? m : hExe)));
+    }
+    log_line("[item-watch] #%ld write to %p (record index %d) at %s+%llX tid=%lu frame=%ld value now=%08X; stack:%s\r\n", (long)hit, (void *)g_iwAddr[slot],
+             59, "exe", (unsigned long long)(ep->ContextRecord->Rip - (uintptr_t)hExe), GetCurrentThreadId(),
+             (long)g_rtLogFrame, *(volatile UINT *)g_iwAddr[slot], bt);
+  }
+  return EXCEPTION_CONTINUE_EXECUTION;
+}
+static void ItemWatchArmAll() {
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0); if (snap == INVALID_HANDLE_VALUE) return;
+  THREADENTRY32 te = { sizeof(te) }; DWORD pid = GetCurrentProcessId(), self = GetCurrentThreadId(); int armed = 0;
+  for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te)) {
+    if (te.th32OwnerProcessID != pid) continue;
+    HANDLE h = OpenThread(THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_SUSPEND_RESUME, FALSE, te.th32ThreadID); if (!h) continue;
+    const bool other = te.th32ThreadID != self; if (other) SuspendThread(h);
+    CONTEXT c = {}; c.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+    if (GetThreadContext(h, &c)) {
+      c.Dr0 = g_iwAddr[0]; c.Dr1 = g_iwAddr[1]; c.Dr2 = g_iwAddr[2]; c.Dr3 = g_iwAddr[3];
+      c.Dr7 = (c.Dr7 & ~0xFFFF00FFull) | 0x55ull | (0x1ull << 16) | (0x3ull << 18) | (0x1ull << 20) | (0x3ull << 22) | (0x1ull << 24) | (0x3ull << 26) | (0x1ull << 28) | (0x3ull << 30);
+      if (SetThreadContext(h, &c)) ++armed;
+    }
+    if (other) ResumeThread(h);
+    CloseHandle(h);
+  }
+  CloseHandle(snap);
+  static int s_logged = 0; if (s_logged++ < 3) log_line("[item-watch] armed %d threads on %p %p %p %p\r\n", armed, (void *)g_iwAddr[0], (void *)g_iwAddr[1], (void *)g_iwAddr[2], (void *)g_iwAddr[3]);
+}
+static void ItemWatchSeen(uint8_t *s, uint8_t *e) {
+  static const bool off = GetEnvironmentVariableA("ONRUSH_ITEM_WATCH", nullptr, 0) == 0;   // diagnostic, opt-in
+  static DWORD s_walks = 0;
+  if (off) return;
+  // The damaged list was always one created during the race (not at load), so the watch follows the newest list seen.
+  static uintptr_t s_seen[256]; static int s_nseen = 0;
+  if ((size_t)(e - s) == 0x60u * 67 || (size_t)(e - s) == 0x60u * 72) {
+    bool known = false; for (int i = 0; i < s_nseen; ++i) if (s_seen[i] == (uintptr_t)s) { known = true; break; }
+    if (!known && s_nseen < 256) {
+      s_seen[s_nseen++] = (uintptr_t)s;
+      static bool s_veh = false; if (!s_veh) { s_veh = true; AddVectoredExceptionHandler(1, ItemWatchVeh); }
+      // record 59 was the first damaged one in every capture: one register per list, the four newest lists
+      // the damaged index was record 0 of the 72-record lists (list start): the first four lists stay watched (sticky)
+      static int s_next = 0;
+      static const int s_from = [] { char b[16] = {}; return GetEnvironmentVariableA("ONRUSH_ITEM_WATCH_FROM", b, sizeof(b)) ? atoi(b) : 10; }();   // lists before this one are the lobby's
+      if (s_nseen < s_from) { log_line("[item-watch] list #%d skipped (before #%d)\r\n", s_nseen, s_from); return; }
+      if (s_next < 4) { g_iwAddr[s_next] = (uintptr_t)s + 0x4C; ++s_next; for (int i = s_next; i < 4; ++i) g_iwAddr[i] = g_iwAddr[s_next - 1]; }
+      log_line("[item-watch] new 67-record list #%d at %p (frame %ld)\r\n", s_nseen, s, (long)g_rtLogFrame);
+      if (g_rtLogFrame > 5000) {
+        const uint64_t cx = PoolCtxOf((uint64_t)s);
+        log_line("[item-watch] new list's allocation context: %p\r\n", (void *)cx);
+        if (cx) DumpHeapOf((void *)cx, 0x12, "context of the new list", true);
+      }
+      if (g_rtLogFrame > 5000) { PoolWho((uint64_t)s, "item-watch: new list start"); PoolWho((uint64_t)s + 0x800, "item-watch: new list +0x800"); PoolWho((uint64_t)s + 0x1700, "item-watch: new list tail"); PoolWho((uint64_t)s + 0x1920, "item-watch: block after the list"); }
+      ItemWatchArmAll();
+      return;
+    }
+  }
+  if (!g_iwAddr[0]) return;
+  if ((++s_walks % 3000) == 0) ItemWatchArmAll();   // threads created since
+}
+static void __fastcall WalkerCheck(uint8_t *s, uint8_t *e, uint8_t *model) {
+  static volatile LONG s_n = 0;
+  static const bool s_watchOn = GetEnvironmentVariableA("ONRUSH_ITEM_WATCH", nullptr, 0) > 0;
+  if (s_watchOn && s && e > s && model && ((size_t)(e - s) == 0x60u * 67 || (size_t)(e - s) == 0x60u * 72)) {
+    // only a list that is intact when first seen is worth watching
+    bool intact = true; const DWORD c0 = *(DWORD *)(model + 0x28);
+    __try { for (uint8_t *it = s; it < e; it += 0x60) { const DWORD ix = *(DWORD *)(it + 0x4C) & 0xFFFFFF; if (ix != 0xFFFFFF && ix >= c0) { intact = false; break; } } } __except (EXCEPTION_EXECUTE_HANDLER) { intact = false; }
+    if (intact) ItemWatchSeen(s, e);
+  }
+  if (!s_watchOn && !AllocDiagOn()) return;   // the transform-index scan below is a diagnostic (ONRUSH_ALLOC_DIAG=1); the [inst-guard] stub still skips garbage records
+  if (s_n >= 6 || !s || !model || e <= s || (size_t)(e - s) > 0x60u * 0x4000u) return;
+  __try {
+    const DWORD cnt = *(DWORD *)(model + 0x28);
+    for (uint8_t *it = s; it < e; it += 0x60) {
+      const DWORD idx = *(DWORD *)(it + 0x4C) & 0xFFFFFF;
+      if (idx < cnt || idx == 0xFFFFFF) continue;   // 0xFFFFFF = record without a transform
+      if (InterlockedIncrement(&s_n) > 6) return;
+      uint8_t *tb = *(uint8_t **)(model + 0x18);
+      log_line("[race] item %p of model %p has transform index 0x%X, the model has 0x%X transforms (items %p..%p, table %p)\r\n",
+               it, model, idx, cnt, *(void **)(model + 0x30), *(void **)(model + 0x38), tb);
+      AllocDiag((uint64_t)it, (uint64_t)tb);
+      ArenaWho((uint64_t)*(void **)(model + 0x30), "model item array");
+      ArenaWho((uint64_t)*(void **)(model + 0x08), "model transform buffer 0");
+      {
+        log_line("[alloc-diag] port arena: base %p, used 0x%zX, committed 0x%zX\r\n", g_arenaBase, g_arenaUsed, g_arenaCommitted);
+        // (HeapSize on a pointer that is not a block of that heap raises the heap-corruption fast fail: do not probe heaps.)
+      }
+      {
+        // extent of the damage in this item list: first/last bad item and how many
+        uint8_t *ia = *(uint8_t **)(model + 0x30), *ib = *(uint8_t **)(model + 0x38);
+        int bad = 0, total = 0; uint8_t *firstBad = nullptr, *lastBad = nullptr;
+        for (uint8_t *q = ia; q && q < ib && total < 4096; q += 0x60, ++total)
+          if ((*(DWORD *)(q + 0x4C) & 0xFFFFFF) >= cnt && (*(DWORD *)(q + 0x4C) & 0xFFFFFF) != 0xFFFFFF) { ++bad; if (!firstBad) firstBad = q; lastBad = q; }
+        log_line("[alloc-diag] items %p..%p: %d of %d have an index past the table; first bad %p, last bad %p\r\n", ia, ib, bad, total, firstBad, lastBad);
+        static volatile LONG s_dumped = 0;
+        if (ia && bad && InterlockedExchange(&s_dumped, 1) == 0) {
+          // dump of the first bad item and the memory around the damaged range
+          for (int k = 0; k < 6 && firstBad; ++k)
+            log_line("[alloc-diag] +%02X: %016llX %016llX\r\n", k * 16, (unsigned long long)((uint64_t *)firstBad)[k * 2], (unsigned long long)((uint64_t *)firstBad)[k * 2 + 1]);
+          {
+            typedef int (WINAPI *PFN_Rd)(ULONG_PTR, ULONG_PTR, char *, int);
+            static PFN_Rd rd = (PFN_Rd)GetProcAddress(GetModuleHandleW(L"kernelx.dll"), "OnrushReadWho");
+            static char rb[6000];
+            if (rd && rd((ULONG_PTR)ia, (ULONG_PTR)ib, rb, sizeof(rb))) log_line("[alloc-diag] file reads into the item array:\r\n%s", rb);
+            // and the 4 KB blocks around/inside the whole pool region near it (a read just before/after)
+            if (rd && rd((ULONG_PTR)ia - 0x40000, (ULONG_PTR)ib + 0x40000, rb, sizeof(rb))) log_line("[alloc-diag] file reads within 256 KB of it:\r\n%s", rb);
+          }
+          const uint64_t mlo = (uint64_t)ia > 0x4000 ? (uint64_t)ia - 0x4000 : 0;
+          ScanPointersTo(mlo, (uint64_t)ib + 0x4000, "the model's item array (+-16 KB)", (uint64_t)model, (uint64_t)model + 0x100);
+        }
+      }
+      PoolWho((uint64_t)*(void **)(model + 0x30), "model item array");
+      PoolWho((uint64_t)*(void **)(model + 0x08), "model transform buffer 0");
+      PoolWho((uint64_t)*(void **)(model + 0x10), "model transform buffer 1");
+      FreeWho((uint64_t)*(void **)(model + 0x30), "model item array");
+      FreeWho((uint64_t)*(void **)(model + 0x08), "model transform buffer 0");
+      FreeWho((uint64_t)*(void **)(model + 0x10), "model transform buffer 1");
+      return;
+    }
+  } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+static void PatchItemWalkerCheck(HMODULE hExe) {
+  uint8_t *site = (uint8_t *)hExe + 0x1059B0;
+  static const uint8_t kExpect[] = { 0x4C, 0x89, 0x4C, 0x24, 0x20, 0x4C, 0x89, 0x44, 0x24, 0x18, 0x48, 0x89, 0x54, 0x24, 0x10 };
+  if (memcmp(site, kExpect, sizeof(kExpect)) != 0) { log_line("[race] exe+0x1059B0 bytes differ; item check not installed\r\n"); return; }
+  uint8_t *stub = (uint8_t *)AllocateNearAddress(site, 128);
+  if (!stub) return;
+  DWORD old = 0;
+  VirtualProtect(stub, 128, PAGE_EXECUTE_READWRITE, &old);
+  uint8_t *q = stub;
+  const uint64_t fn = (uint64_t)&WalkerCheck, back = (uint64_t)(site + 15);
+  static const uint8_t pre[] = { 0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53, 0x50,   // push rcx,rdx,r8,r9,r10,r11,rax
+                                 0x48, 0x83, 0xEC, 0x20 };                                      // sub rsp,0x20
+  memcpy(q, pre, sizeof(pre)); q += sizeof(pre);
+  *q++ = 0x48; *q++ = 0xB8; memcpy(q, &fn, 8); q += 8;                                          // mov rax, fn
+  *q++ = 0xFF; *q++ = 0xD0;                                                                      // call rax
+  static const uint8_t post[] = { 0x48, 0x83, 0xC4, 0x20, 0x58, 0x41, 0x5B, 0x41, 0x5A, 0x41, 0x59, 0x41, 0x58, 0x5A, 0x59 };
+  memcpy(q, post, sizeof(post)); q += sizeof(post);
+  memcpy(q, site, 15); q += 15;                                                                  // the three instructions we overwrite
+  *q++ = 0xFF; *q++ = 0x25; memset(q, 0, 4); q += 4; memcpy(q, &back, 8); q += 8;                // jmp back
+  if (!Install14ByteDetour(site, stub)) return;
+  DWORD op = 0;
+  if (VirtualProtect(site + 14, 1, PAGE_EXECUTE_READWRITE, &op)) { site[14] = 0x90; VirtualProtect(site + 14, 1, op, &op); }   // last byte of the 15
+  log_line("[race] item walker exe+0x1059B0 checks transform indexes against the model's count\r\n");
+}
 static void PatchBadTransformIndexFD7E0(HMODULE hExe) {
   // 1.80: and r8d,0xFFFFFF; shl r8,6; add r8,r11 (table base in r11), 14 bytes at exe+0x105B11.
   uint8_t *site = (uint8_t *)hExe + 0x105B11;
@@ -7644,9 +8451,9 @@ static void PatchBadTransformIndexFD7E0(HMODULE hExe) {
   DWORD old = 0;
   VirtualProtect(stub, 128, PAGE_EXECUTE_READWRITE, &old);
   uint8_t *q = stub;
-  uint64_t back = (uint64_t)(site + 14), skip = (uint64_t)hExe + 0x1060E0, cnt = (uint64_t)&g_badXformSkips;
+  uint64_t back = (uint64_t)(site + 14), skip = (uint64_t)hExe + 0x1060E0, cnt = (uint64_t)&g_badX;
   *q++ = 0x48; *q++ = 0x3B; *q++ = 0xB5; *q++ = 0xC8; *q++ = 0x00; *q++ = 0x00; *q++ = 0x00;  // cmp rsi, [rbp+0xC8] (end)
-  *q++ = 0x73; *q++ = 0x48;                                                         // jae past (+72): walked past the end
+  *q++ = 0x73; *q++ = 0x50;                                                         // jae past (+80): walked past the end
   *q++ = 0x41; *q++ = 0x81; *q++ = 0xE0; *q++ = 0xFF; *q++ = 0xFF; *q++ = 0xFF; *q++ = 0x00;  // and r8d, 0xFFFFFF
   *q++ = 0x41; *q++ = 0x81; *q++ = 0xF8; *q++ = 0x00; *q++ = 0x00; *q++ = 0x10; *q++ = 0x00;  // cmp r8d, 0x100000
   *q++ = 0x73; *q++ = 0x15;                                                         // jae bad (+21): skip this item
@@ -7654,7 +8461,9 @@ static void PatchBadTransformIndexFD7E0(HMODULE hExe) {
   *q++ = 0x4D; *q++ = 0x03; *q++ = 0xC3;                                            // add r8, r11
   *q++ = 0xFF; *q++ = 0x25; memset(q, 0, 4); q += 4; memcpy(q, &back, 8); q += 8;  // jmp back
   // bad: (r8 is only the index here, dead on this path)
-  *q++ = 0x49; *q++ = 0xB8; memcpy(q, &cnt, 8); q += 8;                            // mov r8, &g_badXformSkips
+  *q++ = 0x49; *q++ = 0xB8; memcpy(q, &cnt, 8); q += 8;                            // mov r8, &g_badX
+  *q++ = 0x49; *q++ = 0x89; *q++ = 0x70; *q++ = 0x08;                               // mov [r8+8], rsi   (item)
+  *q++ = 0x4D; *q++ = 0x89; *q++ = 0x58; *q++ = 0x10;                               // mov [r8+16], r11  (table)
   *q++ = 0xF0; *q++ = 0x41; *q++ = 0xFF; *q++ = 0x00;                               // lock inc dword [r8]
   *q++ = 0x48; *q++ = 0x83; *q++ = 0xC6; *q++ = 0x60;                               // add rsi, 0x60 (one record)
   *q++ = 0x45; *q++ = 0x32; *q++ = 0xD2;                                            // xor r10b, r10b
@@ -7823,6 +8632,11 @@ typedef void (__cdecl *PFN_CrtFree)(void *);
 static PFN_CrtFree g_origCrtFree = nullptr;
 static void __cdecl ArenaAwareFree(void *p) {
   if (g_arenaBase && (uint8_t *)p >= g_arenaBase && (uint8_t *)p < g_arenaBase + g_arenaSize) return;
+  if (p && AllocDiagOn()) {
+    size_t sz = 0;
+    __try { sz = _msize(p); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    FreeRecord(p, sz, (uintptr_t)_ReturnAddress());
+  }
   if (g_origCrtFree) g_origCrtFree(p);
 }
 
@@ -7856,6 +8670,7 @@ static void PatchAllocThunk(HMODULE hExe) {
   PatchGameFreeThunk(hExe);
   PatchBootDoneFlag(hExe);
   gfxopt::Install(hExe);
+  multiaudio::Install(hExe);
   cams::Install(hExe);
   mouse::Install(hExe);
   lang::Install(hExe);
@@ -7882,7 +8697,10 @@ static void PatchAllocThunk(HMODULE hExe) {
   PatchUserSlotF2C20(hExe);
   PatchNullGuard1E40C0(hExe);
   PatchJobGuard144DF0(hExe);
+  PatchFrontEndSingleLoad(hExe);
   PatchBadTransformIndexFD7E0(hExe);
+  PatchItemWalkerCheck(hExe);
+  PatchPoolTracker(hExe);
   PatchStartGridWait2E22B0(hExe);
   PatchHubWidgetNull36EC48(hExe);
   PatchNullList13E870(hExe);
@@ -8573,6 +9391,22 @@ HookedResourceGetGPUVirtualAddress(ID3D12Resource *pRes) {
   uintptr_t rva =
       (hExe && retAddr >= hExe) ? ((uintptr_t)retAddr - (uintptr_t)hExe) : 0;
 
+  // ONRUSH_GPUVA_DIAG=1: every call that returns 0 (non-buffer resources on PC), with the caller and the resource description.
+  // Distinct caller+kind combinations are logged once (uncapped); a running total per caller is printed every 1024 calls.
+  { static const bool s_gd = GetEnvironmentVariableA("ONRUSH_GPUVA_DIAG", nullptr, 0) > 0;
+    if (s_gd && !va && pRes) {
+      D3D12_RESOURCE_DESC rd_ = {}; bool ok_ = false; __try { rd_ = pRes->GetDesc(); ok_ = true; } __except (EXCEPTION_EXECUTE_HANDLER) {}
+      static SRWLOCK s_l = SRWLOCK_INIT; static struct { uintptr_t rva; UINT dim; DXGI_FORMAT fmt; LONG n; } s_t[64]; static int s_nt = 0; static volatile LONG s_tot = 0;
+      const LONG tot = InterlockedIncrement(&s_tot);
+      AcquireSRWLockExclusive(&s_l);
+      int k = -1; for (int i2 = 0; i2 < s_nt; ++i2) if (s_t[i2].rva == rva && s_t[i2].dim == (UINT)rd_.Dimension && s_t[i2].fmt == rd_.Format) { k = i2; break; }
+      if (k < 0 && s_nt < 64) { k = s_nt++; s_t[k] = { rva, (UINT)rd_.Dimension, rd_.Format, 0 };
+        log_line("%s[gpuva0] NEW caller=game+0x%llX res=%p desc=%d dim=%d %llux%ux%u mips=%u fmt=%d flags=0x%X (total so far %ld)\r\n", "", (unsigned long long)rva, (void *)pRes, (int)ok_, (int)rd_.Dimension, (unsigned long long)rd_.Width, rd_.Height, (UINT)rd_.DepthOrArraySize, (UINT)rd_.MipLevels, (int)rd_.Format, (UINT)rd_.Flags, (long)tot); }
+      if (k >= 0) ++s_t[k].n;
+      if ((tot & 0x3FF) == 0 || tot == 100) { for (int i2 = 0; i2 < s_nt; ++i2) log_line("%s[gpuva0] caller=game+0x%llX dim=%u fmt=%d count=%ld\r\n", "", (unsigned long long)s_t[i2].rva, s_t[i2].dim, (int)s_t[i2].fmt, (long)s_t[i2].n); }
+      ReleaseSRWLockExclusive(&s_l);
+    } }
+
   { static const bool s_sm = GetEnvironmentVariableA("ONRUSH_UAVDUMP_EVERY", nullptr, 0) > 0; static volatile LONG s_smn = 0;   // dev diag: who asks the small exposure buffers' VA
     if (s_sm) { D3D12_RESOURCE_DESC rd_ = {}; __try { rd_ = pRes->GetDesc(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
       if (rd_.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && (rd_.Width == 28 || rd_.Width == 12) && InterlockedIncrement(&s_smn) <= 200) { char b_[160]; sprintf_s(b_, "[smallva] res=%p w=%llu flags=0x%X caller=game+0x%llX va=%llX", (void*)pRes, (unsigned long long)rd_.Width, (unsigned)rd_.Flags, (unsigned long long)rva, (unsigned long long)va); log_line("%s\r\n", b_); } } }
@@ -8690,7 +9524,7 @@ static PFN_ResRelease g_TrueResAddRef = nullptr;
 // reference while the GPU still reads it is harmless there. Here the resource is a committed one and the
 // memory goes away at once -> GPU page fault -> device removed (seen when the race-prep screen swaps cars).
 // The last Release is held back until ~10 frames and 1 s have passed. ONRUSH_DEFER_RELEASE=0 turns it off.
-struct DeferredRes { ID3D12Resource *res; UINT frame; ULONGLONG tick; };
+struct DeferredRes { ID3D12Resource *res; UINT frame; ULONGLONG tick; bool pinned; bool inGrace; UINT graceFrame; ULONGLONG graceTick; UINT64 bytes; };
 static SRWLOCK g_deferLock = SRWLOCK_INIT;
 static std::vector<DeferredRes> g_deferred;
 static volatile LONG g_deferFrame = 0;
@@ -8700,6 +9534,30 @@ static bool DeferReleaseOn() {
   if (s < 0) { char b[8] = {}; s = (GetEnvironmentVariableA("ONRUSH_DEFER_RELEASE", b, sizeof(b)) > 0 && b[0] == '0') ? 0 : 1; }
   return s == 1;
 }
+// ONRUSH_LIFETIME_DIAG=1: lifetime of every resource wrapped by WrapResource. state 1 alive, 2 parked (the game released its last reference,
+// the deferred release keeps the object alive), 3 destroyed. Used by the descriptor-table classification in the device-removed dump.
+struct LifeRec { LONG born, ended; int state; UINT64 w; UINT h; UINT16 d; int dim, fmt; };
+static std::unordered_map<ID3D12Resource *, LifeRec> g_life; static SRWLOCK g_lifeLock = SRWLOCK_INIT;
+static bool LifeOn() { static const bool v = GetEnvironmentVariableA("ONRUSH_LIFETIME_DIAG", nullptr, 0) > 0; return v; }
+static void LifeSet(ID3D12Resource *r, int state) {
+  if (!LifeOn() || !r) return;
+  LifeRec rec = {}; D3D12_RESOURCE_DESC d = {}; bool ok = false;
+  if (state == 1) { __try { d = r->GetDesc(); ok = true; } __except (EXCEPTION_EXECUTE_HANDLER) {} }
+  AcquireSRWLockExclusive(&g_lifeLock);
+  auto it = g_life.find(r);
+  if (state == 1 || it == g_life.end()) { rec.born = g_deferFrame; if (ok) { rec.w = d.Width; rec.h = d.Height; rec.d = d.DepthOrArraySize; rec.dim = (int)d.Dimension; rec.fmt = (int)d.Format; } rec.state = state; g_life[r] = rec; }
+  else { it->second.state = state; it->second.ended = g_deferFrame; }
+  ReleaseSRWLockExclusive(&g_lifeLock);
+}
+// state: 0 never seen, 1 alive, 2 parked, 3 destroyed
+int Life_Query(void *res, long *born, long *ended, unsigned long long *w, unsigned *h, int *dim, int *fmt, unsigned *dp) {
+  int st = 0; AcquireSRWLockShared(&g_lifeLock);
+  auto it = g_life.find((ID3D12Resource *)res);
+  if (it != g_life.end()) { st = it->second.state; *born = it->second.born; *ended = it->second.ended; *w = it->second.w; *h = it->second.h; *dp = it->second.d; *dim = it->second.dim; *fmt = it->second.fmt; }
+  ReleaseSRWLockShared(&g_lifeLock); return st;
+}
+// ONRUSH_DEFER_PIN=<frames>: causal experiment, hold the final Release this many frames (and frames*100 ms) instead of 10 frames / 1 s.
+static LONG DeferPinFrames() { static LONG v = -1; if (v < 0) { char b[16] = {}; v = GetEnvironmentVariableA("ONRUSH_DEFER_PIN", b, sizeof(b)) > 0 ? atol(b) : 10; if (v < 10) v = 10; } return v; }
 static ULONG STDMETHODCALLTYPE HookedResourceRelease(ID3D12Resource *This) {
   static const bool leak = GetEnvironmentVariableA("ONRUSH_LEAK_RESOURCES", nullptr, 0) > 0;
   if (leak) return 2;   // experiment: keep every resource alive so command lists never reference freed objects
@@ -8709,13 +9567,71 @@ static ULONG STDMETHODCALLTYPE HookedResourceRelease(ID3D12Resource *This) {
     ULONG c = g_TrueResRelease(This);   // current count, unchanged
     if (c == 1) {                       // this Release would destroy it: park it instead
       AcquireSRWLockExclusive(&g_deferLock);
-      g_deferred.push_back({ This, (UINT)g_deferFrame, GetTickCount64() });
+      g_deferred.push_back({ This, (UINT)g_deferFrame, GetTickCount64(), false, false, 0, 0, 0 });
       ReleaseSRWLockExclusive(&g_deferLock);
+      LifeSet(This, 2);
       InterlockedIncrement(&g_deferTotal);
       return 0;
     }
   }
-  return g_TrueResRelease(This);
+  { ULONG rc = g_TrueResRelease(This); if (rc == 0) LifeSet(This, 3); return rc; }
+}
+// ---- ONRUSH_LIVE_PIN=p4|all (absent = p4; 0 or off = original 10 frames / 1 s behaviour) ----
+// A resource whose last Release is due is held back while a shader-visible descriptor still points at it:
+// p4 = only the p4/space21 slots (1312..1663) of the last tables bound by 68d3fc11 (scanned live), all = any tracked slot.
+// Caps: p4 256 resources / 1 GiB, all 2048 resources / 2 GiB; past a cap the resource is released as usual and counted.
+int LivePin_ScanP4(std::unordered_set<ID3D12Resource *> &out);   // bridge_cmdlist.h
+struct LpDead { ID3D12Resource *res; LONG frame; int refs; UINT64 w; UINT h; UINT d; int dim, fmt; bool cap; };
+static LpDead g_lpDead[128]; static volatile LONG g_lpDeadN = 0;
+static LONG g_lpCapHits = 0, g_lpPinnedTotal = 0;
+static UINT64 LpResBytes(ID3D12Resource *r) {
+  UINT64 b = 0; ID3D12Device *dev = nullptr;
+  __try { D3D12_RESOURCE_DESC d = r->GetDesc(); if (SUCCEEDED(r->GetDevice(__uuidof(ID3D12Device), (void **)&dev)) && dev) { b = dev->GetResourceAllocationInfo(0, 1, &d).SizeInBytes; dev->Release(); } } __except (EXCEPTION_EXECUTE_HANDLER) {}
+  return b;
+}
+static void LpVram(ID3D12Resource *any, UINT64 *used, UINT64 *budget) {
+  *used = *budget = 0; if (!any) return;
+  ID3D12Device *dev = nullptr; IDXGIFactory4 *fac = nullptr; IDXGIAdapter3 *ad = nullptr;
+  if (SUCCEEDED(any->GetDevice(__uuidof(ID3D12Device), (void **)&dev)) && dev) {
+    LUID luid = dev->GetAdapterLuid(); dev->Release();
+    typedef HRESULT(WINAPI * PFN_F1)(REFIID, void **);
+    HMODULE dx = LoadLibraryA("dxgi.dll"); PFN_F1 create = dx ? (PFN_F1)GetProcAddress(dx, "CreateDXGIFactory1") : nullptr;
+    if (create && SUCCEEDED(create(__uuidof(IDXGIFactory4), (void **)&fac)) && fac) {
+      if (SUCCEEDED(fac->EnumAdapterByLuid(luid, __uuidof(IDXGIAdapter3), (void **)&ad)) && ad) {
+        DXGI_QUERY_VIDEO_MEMORY_INFO vi = {};
+        if (SUCCEEDED(ad->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &vi))) { *used = vi.CurrentUsage; *budget = vi.Budget; }
+        ad->Release();
+      }
+      fac->Release();
+    }
+  }
+}
+static void LpDeadNote(ID3D12Resource *r, int refs, bool cap, LONG frame) {
+  LpDead e = {}; e.res = r; e.frame = frame; e.refs = refs; e.cap = cap;
+  __try { D3D12_RESOURCE_DESC d = r->GetDesc(); e.w = d.Width; e.h = d.Height; e.d = d.DepthOrArraySize; e.dim = (int)d.Dimension; e.fmt = (int)d.Format; } __except (EXCEPTION_EXECUTE_HANDLER) {}
+  g_lpDead[(InterlockedIncrement(&g_lpDeadN) - 1) & 127] = e;
+}
+// at the device-removed dump: resources destroyed while a shader-visible slot (outside what the active mode protects) still pointed at them
+void LivePin_DumpDestroyed() {
+  if (!LivePinMode()) return;
+  const LONG n = g_lpDeadN;
+  log_line("%s[livepin] destroyed with descriptors still pointing at them (last %ld of %ld), mode=%s, cap hits=%ld\r\n", "", (long)(n > 128 ? 128 : n), (long)n, LivePinMode() == 1 ? "p4" : "all", (long)g_lpCapHits);
+  for (LONG i = n > 128 ? n - 128 : 0; i < n; ++i) { const LpDead &e = g_lpDead[i & 127];
+    log_line("%s[livepin]   frame %ld res=%p refs=%d dim=%d %llux%ux%u DXGI_FORMAT=%d%s\r\n", "", (long)e.frame, (void *)e.res, e.refs, e.dim, e.w, e.h, e.d, e.fmt, e.cap ? " (cap hit)" : ""); }
+}
+static void LpDescStr(ID3D12Resource *r, char *b) {
+  b[0] = 0; __try { D3D12_RESOURCE_DESC d = r->GetDesc(); sprintf_s(b, 96, "dim%d %llux%ux%u fmt%d", (int)d.Dimension, (unsigned long long)d.Width, d.Height, (UINT)d.DepthOrArraySize, (int)d.Format); } __except (EXCEPTION_EXECUTE_HANDLER) { b[0] = '?'; b[1] = 0; }
+}
+static void LpMetrics(LONG f, const std::vector<ID3D12Resource *> &pinned, UINT64 pinBytes, size_t waiting) {
+  std::map<std::string, int> groups;
+  for (auto *r : pinned) { char b[96]; LpDescStr(r, b); ++groups[b]; }
+  std::string gs; int shown = 0; for (auto &kv : groups) { if (shown++ >= 8) { gs += " ..."; break; } char t[130]; sprintf_s(t, " [%s x%d]", kv.first.c_str(), kv.second); gs += t; }
+  PROCESS_MEMORY_COUNTERS_EX pmc = {}; pmc.cb = sizeof(pmc); K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pmc, sizeof(pmc));
+  UINT64 vu = 0, vb = 0; LpVram(pinned.empty() ? nullptr : pinned[0], &vu, &vb);
+  size_t nrefs; { AcquireSRWLockShared(&g_descLock); nrefs = g_resRefs.size(); ReleaseSRWLockShared(&g_descLock); }
+  log_line("%s[livepin] frame %ld mode=%s: pinned=%zu (~%llu MB) waiting-in-queue=%zu cap-hits=%ld total-pinned-ever=%ld refs-tracked=%zu | commit=%llu MB working-set=%llu MB vram=%llu/%llu MB |%s\r\n",
+           "", (long)f, LivePinMode() == 1 ? "p4" : "all", pinned.size(), (unsigned long long)(pinBytes >> 20), waiting, (long)g_lpCapHits, (long)g_lpPinnedTotal, nrefs,
+           (unsigned long long)(pmc.PrivateUsage >> 20), (unsigned long long)(pmc.WorkingSetSize >> 20), (unsigned long long)(vu >> 20), (unsigned long long)(vb >> 20), gs.c_str());
 }
 // Called once per Present.
 static void DeferReleaseTick() {
@@ -8723,19 +9639,52 @@ static void DeferReleaseTick() {
   if (!g_TrueResRelease) return;
   std::vector<ID3D12Resource *> drop;
   ULONGLONG now = GetTickCount64();
+  const int lp = LivePinMode();
+  const size_t capN = lp == 1 ? 256 : 2048; const UINT64 capB = lp == 1 ? (1ull << 30) : (2ull << 30);
+  std::vector<ID3D12Resource *> pinnedRes; UINT64 pinB = 0; size_t pending = 0; bool anyDue = false;
   AcquireSRWLockExclusive(&g_deferLock);
+  std::unordered_set<ID3D12Resource *> live; bool scanned = false;
+  size_t pinN = 0; for (auto &d : g_deferred) if (d.pinned) { ++pinN; pinB += d.bytes; }
   size_t keep = 0;
   for (size_t i = 0; i < g_deferred.size(); ++i) {
-    const DeferredRes &d = g_deferred[i];
-    if ((LONG)(f - (LONG)d.frame) >= 10 && now - d.tick >= 1000) drop.push_back(d.res);
-    else g_deferred[keep++] = d;
+    DeferredRes d = g_deferred[i];
+    const bool due = (LONG)(f - (LONG)d.frame) >= DeferPinFrames() && now - d.tick >= (ULONGLONG)DeferPinFrames() * 100;
+    bool release = false;
+    if (!due) {}
+    else if (!lp) release = true;
+    else {
+      if (!scanned) { if (lp == 1) LivePin_ScanP4(live); scanned = true; }
+      const bool referenced = lp == 1 ? live.count(d.res) > 0 : DescTrack_Refs(d.res) > 0;
+      anyDue = true;
+      if (referenced) {
+        d.inGrace = false;
+        if (!d.pinned) {
+          if (!d.bytes) d.bytes = LpResBytes(d.res);
+          if (pinN + 1 > capN || pinB + d.bytes > capB) { release = true; InterlockedIncrement(&g_lpCapHits); LpDeadNote(d.res, DescTrack_Refs(d.res), true, f); }
+          else { d.pinned = true; ++pinN; pinB += d.bytes; InterlockedIncrement(&g_lpPinnedTotal); }
+        }
+      } else if (d.pinned) {                    // slot overwritten: short grace so a command of the previous frame can finish
+        if (!d.inGrace) { d.inGrace = true; d.graceFrame = (UINT)f; d.graceTick = now; }
+        else if ((LONG)(f - (LONG)d.graceFrame) >= 10 && now - d.graceTick >= 500) { release = true; --pinN; pinB -= d.bytes; }
+      } else release = true;
+    }
+    if (release) drop.push_back(d.res); else { g_deferred[keep++] = d; if (d.pinned) pinnedRes.push_back(d.res); }
   }
   g_deferred.resize(keep);
-  size_t pending = keep;
+  pending = keep;
   ReleaseSRWLockExclusive(&g_deferLock);
-  for (ID3D12Resource *r : drop) g_TrueResRelease(r);
+  if (lp) {
+    std::vector<ID3D12Resource *> dead;
+    for (auto *r : drop) { const int refs = DescTrack_Refs(r); if (refs > 0) { dead.push_back(r); if (lp) LpDeadNote(r, refs, false, f); } }
+    DescTrack_Purge(dead);                      // no slot keeps the address of a resource that is about to go away (no ABA)
+    static size_t s_lastLogged = 0; static LONG s_lastLogFrame = 0;
+    const size_t np = pinnedRes.size();
+    if (f % 600 == 0 || (np > s_lastLogged ? np - s_lastLogged : s_lastLogged - np) >= 5 || (anyDue && f - s_lastLogFrame >= 120 && np != s_lastLogged)) { s_lastLogged = np; s_lastLogFrame = f; LpMetrics(f, pinnedRes, pinB, pending); }
+  }
+  for (ID3D12Resource *r : drop) { ULONG rc = g_TrueResRelease(r); if (rc == 0) LifeSet(r, 3); }
   if ((f % 600) == 0) log_line("[defer] frame %ld: %zu resource(s) waiting, %ld deferred so far\r\n", (long)f, pending, (long)g_deferTotal);
   { static LONG s_lastSkips = 0; LONG s = g_badXformSkips;
+    if (s != s_lastSkips) AllocDiag(g_badX.item, g_badX.table);
     if (s != s_lastSkips) { log_line("[race] exe+0xFD7E0: %ld render item(s) with a bad transform skipped so far (frame %ld)\r\n", (long)s, (long)f); s_lastSkips = s; } }
   { static LONG s_lastHub = 0; LONG s = g_hubNullSkips;
     if (s != s_lastHub) { log_line("[race] exe+0x3B0D2E: %ld hub widget update(s) skipped (null) so far (frame %ld)\r\n", (long)s, (long)f); s_lastHub = s; } }
@@ -8796,6 +9745,7 @@ static UINT64 BufRange_Avail(UINT64 va, UINT64 *start = nullptr, UINT64 *end = n
 }
 
 static void WrapResource(void **ppResource) {
+  if (LifeOn() && ppResource && *ppResource) LifeSet((ID3D12Resource *)*ppResource, 1);
   if (!ppResource || !*ppResource)
     return;
   void **origVtable = *(void ***)(*ppResource);
@@ -8891,6 +9841,7 @@ static PFN_CopyDescriptors g_TrueCopyDescriptors = nullptr;
 static ID3D12Resource* g_SmallUav[16]; static volatile LONG g_SmallUavN = 0;   // dev diag (ONRUSH_UAVDUMP_EVERY)
 static void STDMETHODCALLTYPE HookedCreateSRV(ID3D12Device *This, ID3D12Resource *pRes, const D3D12_SHADER_RESOURCE_VIEW_DESC *pDesc, D3D12_CPU_DESCRIPTOR_HANDLE dest) {
   if (pRes && dest.ptr > 0x10000)
+    DmRangeWrite(dest.ptr, 32, "CreateShaderResourceView", _ReturnAddress());
     DescTrack_Set(dest.ptr, { pRes, pDesc ? pDesc->Format : DXGI_FORMAT_UNKNOWN, pDesc ? (UINT)pDesc->ViewDimension : 0, 1 });
   { bool hit_ = false; for (LONG q_ = 0; q_ < g_SmallUavN && q_ < 16; ++q_) if (g_SmallUav[q_] == pRes) hit_ = true;
     static volatile LONG s_smn = 0; if (hit_ && InterlockedIncrement(&s_smn) <= 60) { void* ra_ = _ReturnAddress(); HMODULE hx = GetModuleHandleW(nullptr); char b_[220];
@@ -9042,6 +9993,7 @@ static void STDMETHODCALLTYPE HookedCreateCBV(ID3D12Device *This, const D3D12_CO
   static volatile LONG s_n = 0; LONG id = InterlockedIncrement(&s_n);
   static const bool s_log = GetEnvironmentVariableA("ONRUSH_LOG_CBV", nullptr, 0) > 0;
   if (s_log && id <= 400) log_line("[cbvdesc] #%ld va=%llX size=%u dest=%llX\r\n", (long)id, pDesc ? (unsigned long long)pDesc->BufferLocation : 0ull, pDesc ? pDesc->SizeInBytes : 0u, (unsigned long long)dest.ptr);
+  DmRangeWrite(dest.ptr, 32, "CreateConstantBufferView", _ReturnAddress());
   if (pDesc) DescTrack_SetCbv(dest.ptr, pDesc->BufferLocation);
   if (g_TrueCreateCBV) g_TrueCreateCBV(This, pDesc, dest);
 }
@@ -9161,6 +10113,7 @@ static void STDMETHODCALLTYPE HookedCreateDSV(ID3D12Device *This, ID3D12Resource
 static void Diag_OnCreateUav(ID3D12Resource* res);   // diag.inc
 static void STDMETHODCALLTYPE HookedCreateUAV(ID3D12Device *This, ID3D12Resource *pRes, ID3D12Resource *pCounter, const D3D12_UNORDERED_ACCESS_VIEW_DESC *pDesc, D3D12_CPU_DESCRIPTOR_HANDLE dest) {
   if (pRes && dest.ptr > 0x10000)
+    DmRangeWrite(dest.ptr, 32, "CreateUnorderedAccessView", _ReturnAddress());
     DescTrack_Set(dest.ptr, { pRes, pDesc ? pDesc->Format : DXGI_FORMAT_UNKNOWN, pDesc ? (UINT)pDesc->ViewDimension : 0, 2 });
   Diag_OnCreateUav(pRes);
   { static volatile LONG s_nu = 0; static volatile LONG s_nuc = 0; LONG iu = InterlockedIncrement(&s_nu); if (pCounter) InterlockedIncrement(&s_nuc);
@@ -9201,6 +10154,7 @@ static void STDMETHODCALLTYPE HookedCopyDescriptorsSimple(ID3D12Device *This, UI
       for (UINT i = 0; i < n && i < 64; ++i) { DescInfo di; if (DescTrack_Get(src.ptr + (SIZE_T)i * inc, &di)) continue;
         uint32_t w[8] = {}; bool ok = true; __try { memcpy(w, (const void*)(src.ptr + (SIZE_T)i * inc), 32); } __except (EXCEPTION_EXECUTE_HANDLER) { ok = false; }
         if (InterlockedIncrement(&s_k) <= 300) log_line("[rawdesc] n=%u i=%u src=%llX ok=%d %08X %08X %08X %08X %08X %08X %08X %08X\r\n", n, i, (unsigned long long)src.ptr, (int)ok, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]); } } }
+  if (inc) DmRangeWrite(dst.ptr, (SIZE_T)n * inc, "CopyDescriptorsSimple", _ReturnAddress());
   if (inc) DescTrack_Copy(dst.ptr, src.ptr, n, inc);
   if (g_TrueCopyDescriptorsSimple) g_TrueCopyDescriptorsSimple(This, n, dst, src, type);
 }
@@ -9213,6 +10167,7 @@ static void STDMETHODCALLTYPE HookedCopyDescriptors(ID3D12Device *This, UINT nDs
       UINT di = 0, doff = 0, si = 0, soff = 0;
       while (di < nDst && si < nSrc) {
         UINT dsz = pDstSizes ? pDstSizes[di] : 1, ssz = pSrcSizes ? pSrcSizes[si] : 1;
+        DmRangeWrite(pDst[di].ptr + (SIZE_T)doff * inc, inc, "CopyDescriptors", _ReturnAddress());
         DescTrack_Copy(pDst[di].ptr + (SIZE_T)doff * inc, pSrc[si].ptr + (SIZE_T)soff * inc, 1, inc);
         if (++doff >= dsz) { ++di; doff = 0; }
         if (++soff >= ssz) { ++si; soff = 0; }
@@ -9974,6 +10929,13 @@ static HRESULT STDMETHODCALLTYPE HookedCreateCommittedResource(
   return hr;
 }
 
+// ONRUSH_NO_ASYNC_COMPUTE=1 (test switch for the hangs of issues #22/#23): the game's compute queues, allocators and lists are
+// created as DIRECT, so no cross-queue wait can deadlock the frame fence.
+static bool NoAsyncCompute() {
+  static const bool s_on = GetEnvironmentVariableA("ONRUSH_NO_ASYNC_COMPUTE", nullptr, 0) != 0;
+  return s_on;
+}
+
 static HRESULT STDMETHODCALLTYPE HookedCreateCommandAllocatorX(
     ID3D12Device *pDevice, D3D12_COMMAND_LIST_TYPE type, REFIID riid,
     void **ppCommandAllocator) {
@@ -9981,6 +10943,7 @@ static HRESULT STDMETHODCALLTYPE HookedCreateCommandAllocatorX(
   if ((int)type == 16) {
     mappedType = D3D12_COMMAND_LIST_TYPE_COPY;
   }
+  if (NoAsyncCompute() && mappedType == D3D12_COMMAND_LIST_TYPE_COMPUTE) mappedType = D3D12_COMMAND_LIST_TYPE_DIRECT;
   log_line("[d3d12_x] HookedCreateCommandAllocatorX: rawType=%d -> "
            "mappedType=%d, ppv=%p\r\n",
            (int)type, (int)mappedType, ppCommandAllocator);
@@ -10192,11 +11155,12 @@ static ID3D12CommandList *AcquirePrologueList(ID3D12CommandQueue *q, D3D12_COMMA
 typedef HRESULT(STDMETHODCALLTYPE *PFN_QueueFenceOp)(ID3D12CommandQueue *, ID3D12Fence *, UINT64);
 static PFN_QueueFenceOp g_TrueQueueSignal = nullptr, g_TrueQueueWait = nullptr;
 struct QueueFenceEvent { ID3D12CommandQueue *q; ID3D12Fence *f; UINT64 v; char op; ULONGLONG t; uintptr_t caller; };
-static QueueFenceEvent g_qfe[256];
+static const LONG kQfeRing = 1024;   // power of two
+static QueueFenceEvent g_qfe[kQfeRing];
 static volatile LONG g_qfeN = 0;
 static void RecordQueueFenceOp(char op, ID3D12CommandQueue *q, ID3D12Fence *f, UINT64 v, void *caller) {
   LONG i = InterlockedIncrement(&g_qfeN) - 1;
-  QueueFenceEvent &e = g_qfe[i & 255];
+  QueueFenceEvent &e = g_qfe[i & (kQfeRing - 1)];
   e.q = q; e.f = f; e.v = v; e.op = op; e.t = GetTickCount64();
   uintptr_t hx = (uintptr_t)GetModuleHandleW(nullptr);
   e.caller = (uintptr_t)caller >= hx ? (uintptr_t)caller - hx : 0;
@@ -10211,18 +11175,38 @@ static HRESULT STDMETHODCALLTYPE HookedQueueWait(ID3D12CommandQueue *q, ID3D12Fe
   if (capn::On()) return capn::QSubmit(q, 'W', f, v, 0, nullptr);
   return g_TrueQueueWait(q, f, v);
 }
+static void LogQueueFenceEvent(const char *tag, LONG i, const QueueFenceEvent &e, ULONGLONG now) {
+  UINT64 done = 0;
+  int type = -1;
+  __try { done = e.f ? e.f->GetCompletedValue() : 0; type = e.q ? (int)e.q->GetDesc().Type : -1; } __except (EXCEPTION_EXECUTE_HANDLER) {}
+  log_line("[hang] %s#%ld %c queue=%p type=%d fence=%p value=%llu (completed now %llu) %llums ago caller=exe+0x%llX\r\n", tag, i,
+           e.op, e.q, type, e.f, (unsigned long long)e.v, (unsigned long long)done, (unsigned long long)(now - e.t),
+           (unsigned long long)e.caller);
+}
+
+// The whole ring: every Signal/Wait whose value has not been reached, and the oldest one of each queue (where that
+// queue stopped: a Wait names the fence it waits on; a Signal with no pending Wait before it means the work ahead of it
+// never finished). Then the latest 64 operations as they were issued.
 static void DumpQueueFenceHistory() {
-  LONG n = g_qfeN;
-  LONG from = n > 64 ? n - 64 : 0;
-  ULONGLONG now = GetTickCount64();
+  const LONG n = g_qfeN;
+  const LONG from = n > kQfeRing ? n - kQfeRing : 0;
+  const ULONGLONG now = GetTickCount64();
+  ID3D12CommandQueue *queues[16] = {};
+  LONG first[16] = {};
+  int nq = 0, pending = 0;
   for (LONG i = from; i < n; ++i) {
-    const QueueFenceEvent &e = g_qfe[i & 255];
-    UINT64 done = 0;
-    __try { done = e.f ? e.f->GetCompletedValue() : 0; } __except (EXCEPTION_EXECUTE_HANDLER) {}
-    log_line("[hang] %c queue=%p type=%d fence=%p value=%llu (completed now %llu) %llums ago caller=exe+0x%llX\r\n",
-             e.op, e.q, e.q ? (int)e.q->GetDesc().Type : -1, e.f, (unsigned long long)e.v, (unsigned long long)done,
-             (unsigned long long)(now - e.t), (unsigned long long)e.caller);
+    const QueueFenceEvent e = g_qfe[i & (kQfeRing - 1)];
+    bool waiting = false;
+    __try { waiting = e.f && e.f->GetCompletedValue() < e.v; } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    if (!waiting) continue;
+    int k = 0;
+    while (k < nq && queues[k] != e.q) ++k;
+    if (k == nq && nq < 16) { queues[nq] = e.q; first[nq] = i; ++nq; }
+    if (++pending <= 200) LogQueueFenceEvent("pending ", i, e, now);
   }
+  log_line("[hang] %d pending operations, %d queues, history holds %ld of %ld\r\n", pending, nq, n - from, n);
+  for (int k = 0; k < nq; ++k) LogQueueFenceEvent("first pending of its queue ", first[k], g_qfe[first[k] & (kQfeRing - 1)], now);
+  for (LONG i = n > 64 ? n - 64 : 0; i < n; ++i) LogQueueFenceEvent("", i, g_qfe[i & (kQfeRing - 1)], now);
 }
 
 static void STDMETHODCALLTYPE
@@ -10286,6 +11270,7 @@ HookedExecuteCommandLists(ID3D12CommandQueue *pQueue, UINT NumCommandLists,
           CommitListStates(pBridge);
         }
         BcRecordExec(pQueue, pBridge);
+        DmBeforeSubmit(pBridge);
         validLists.push_back(unwrapped);
         static volatile LONG s_subLog = 0;
         if (InterlockedIncrement(&s_subLog) <= 60) {
@@ -10305,6 +11290,7 @@ HookedExecuteCommandLists(ID3D12CommandQueue *pQueue, UINT NumCommandLists,
     capn::QSubmit(pQueue, 'E', nullptr, 0, (UINT)validLists.size(), validLists.data());
   else if (!validLists.empty() && g_TrueExecuteCommandLists)
     g_TrueExecuteCommandLists(pQueue, (UINT)validLists.size(), validLists.data());
+  DmAfterSubmit(pQueue);
   if (!prologueUsed.empty()) {
     AcquireSRWLockExclusive(&g_prologueLock);
     PrologueQueueState &qs = g_prologueQueues[pQueue];
@@ -10366,6 +11352,7 @@ static HRESULT STDMETHODCALLTYPE HookedCreateCommandQueueX(
   if ((int)desc.Type == 16) {
     desc.Type = D3D12_COMMAND_LIST_TYPE_COPY;
   }
+  if (NoAsyncCompute() && desc.Type == D3D12_COMMAND_LIST_TYPE_COMPUTE) desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
   // Durango queue flags may contain Xbox-specific bits (e.g. 0x2).
   // Desktop D3D12 only permits D3D12_COMMAND_QUEUE_FLAG_NONE (0) or
   // DISABLE_GPU_TIMEOUT (1).
@@ -11407,6 +12394,7 @@ static HRESULT STDMETHODCALLTYPE HookedCreateCommandListX(
   if ((int)type == 16) {
     type = D3D12_COMMAND_LIST_TYPE_COPY;
   }
+  if (NoAsyncCompute() && type == D3D12_COMMAND_LIST_TYPE_COMPUTE) type = D3D12_COMMAND_LIST_TYPE_DIRECT;
   IID riid = priid ? *priid : __uuidof(ID3D12GraphicsCommandList);
 
   log_line("[d3d12_x] HookedCreateCommandListX: type=%u, nodeMask=%u, "
@@ -12738,7 +13726,7 @@ static int BreakQueueWaits() {
   LONG from = n > 128 ? n - 128 : 0;
   int released = 0;
   for (LONG i = from; i < n; ++i) {
-    const QueueFenceEvent e = g_qfe[i & 255];
+    const QueueFenceEvent e = g_qfe[i & (kQfeRing - 1)];
     if (e.op != 'W' || !e.f) continue;
     __try {
       if (e.f->GetCompletedValue() < e.v) {
@@ -13723,6 +14711,7 @@ static LONG WINAPI VectoredCrashHandler(PEXCEPTION_POINTERS pExInfo) {
         log_line("[race] bad item (lod %08X, transform %08X, group %u), %lld record(s) after it -> skipped (%ld so far)\r\n",
                  *(uint32_t *)(c->Rsi + 0x48), *(uint32_t *)(c->Rsi + 0x4C), (unsigned)*(uint16_t *)(c->Rsi + 0x50),
                  (long long)((*(DWORD64 *)(c->Rbp + 0xC8) - c->Rsi) / 0x60) - 1, (long)n);
+      AllocDiag(c->Rsi, *(DWORD64 *)(c->Rsp + 0x60));
       c->R14 = *(uint32_t *)(c->Rsp + 0x44);
       c->R15 = *(uint32_t *)(c->Rbp + 0xF0);
       c->R9 = *(DWORD64 *)(c->Rbp + 0xD8);

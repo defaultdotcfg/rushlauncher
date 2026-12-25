@@ -13,6 +13,10 @@
 #define ID_GFXDIAG_CHK    1140
 #define ID_BTN_REPORT     1141
 #define ID_BTN_SHOTS      1142
+#define ID_LOG_TAB0       1200   // .. 1204: Todos, Jogo, Shaders, Launcher, Problemas
+#define ID_LOG_FILTER     1205
+#define ID_LOG_AUTO       1206
+#define ID_LOG_DIR        1207
 #define ID_DISCORD_CHK    1022
 #define ID_SKIPINTRO_CHK  1024
 #include <shobjidl.h>
@@ -679,10 +683,42 @@ static void LayoutAdvanced(HWND hwnd)
     InvalidateRect(g_hAdvBtn, nullptr, TRUE);
 }
 
+// Log tabs: the counts follow the lines kept in OnRushLauncher.cpp; texts in pt, en, es.
+static const wchar_t *const kLogTabText[5][3] = {
+    { L"Todos", L"All", L"Todos" }, { L"Jogo", L"Game", L"Juego" }, { L"Shaders", L"Shaders", L"Shaders" },
+    { L"Launcher", L"Launcher", L"Launcher" }, { L"Problemas", L"Problems", L"Problemas" } };
+static const wchar_t *const kLogFilterCue[3] = { L"Filtrar linhas…", L"Filter lines…", L"Filtrar líneas…" };
+static const wchar_t *const kLogAutoText[3] = { L"Rolagem automática", L"Auto-scroll", L"Desplazamiento automático" };
+static const wchar_t *const kLogDirText[3] = { L"Abrir pasta de logs", L"Open logs folder", L"Abrir carpeta de logs" };
+
+static void LogRefreshTabs()
+{
+    static int shown[5] = { -1, -1, -1, -1, -1 };
+    static int shownLang = -1;
+    for (int i = 0; i < 5; ++i)
+    {
+        if (!g_hLogTab[i] || (shown[i] == g_logCount[i] && shownLang == g_uiLang)) continue;
+        shown[i] = g_logCount[i];
+        wchar_t t[64]; swprintf_s(t, L"%ls %d", kLogTabText[i][g_uiLang], g_logCount[i]);
+        SetWindowTextW(g_hLogTab[i], t);
+    }
+    shownLang = g_uiLang;
+}
+
+static void LogApplyLanguage()
+{
+    SendMessageW(g_hLogFilter, EM_SETCUEBANNER, TRUE, (LPARAM)kLogFilterCue[g_uiLang]);
+    SetWindowTextW(g_hLogAuto, kLogAutoText[g_uiLang]);
+    SetWindowTextW(g_hLogDirBtn, kLogDirText[g_uiLang]);
+    LogRefreshTabs();
+}
+
 static void LayoutLog(HWND hwnd)
 {
     int sw = g_showLog ? SW_SHOW : SW_HIDE;
     ShowWindow(g_hLogEdit, sw); ShowWindow(g_hClearLogBtn, sw); ShowWindow(g_hCopyLogBtn, sw); ShowWindow(g_hReportBtn, sw); ShowWindow(g_hShotsBtn, sw);
+    for (HWND t : g_hLogTab) ShowWindow(t, sw);
+    ShowWindow(g_hLogFilter, sw); ShowWindow(g_hLogAuto, sw); ShowWindow(g_hLogDirBtn, sw);
     SetWindowTextW(g_hLogBtn, g_showLog ? T(S_HIDELOG) : T(S_SHOWLOG));
     RECT rc = { 0, 0, UI_HERO_W, UI_H };
     InvalidateRect(hwnd, &rc, FALSE);
@@ -866,10 +902,10 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT *di)
         }
         return;
     }
-    bool isToggle = (id == ID_PL_ENABLE || id == ID_PL_SPOTIFY || id == ID_PL_SHUFFLE || id == ID_PL_CARDS || id == ID_PL_NOTICES || id == ID_VSYNC_CHK || id == ID_DISCORD_CHK || id == ID_D3DDEBUG_CHK || id == ID_VERBOSE_CHK || id == ID_GFXDIAG_CHK || id == ID_SKIPINTRO_CHK || id == ID_BTN_ADVANCED || id == ID_PROF_UNLOCK || id == ID_PROF_UNLOCKALL || id == ID_PROF_LIVERIES || id == ID_PROF_ECONOMY || id == ID_PROF_SHORT || id == ID_MINIMIZE_CHK || id == ID_ON_UPNP || id == ID_ON_ENABLE);
+    bool isToggle = (id == ID_PL_ENABLE || id == ID_PL_SPOTIFY || id == ID_PL_SHUFFLE || id == ID_PL_CARDS || id == ID_PL_NOTICES || id == ID_VSYNC_CHK || id == ID_DISCORD_CHK || id == ID_D3DDEBUG_CHK || id == ID_VERBOSE_CHK || id == ID_GFXDIAG_CHK || id == ID_SKIPINTRO_CHK || id == ID_BTN_ADVANCED || id == ID_PROF_UNLOCK || id == ID_PROF_UNLOCKALL || id == ID_PROF_LIVERIES || id == ID_PROF_ECONOMY || id == ID_PROF_SHORT || id == ID_MINIMIZE_CHK || id == ID_ON_UPNP || id == ID_ON_ENABLE || id == ID_LOG_AUTO);
     if (isToggle)
     {
-        bool on = id == ID_ON_UPNP ? g_config.onlineUpnp != 0 : id == ID_ON_ENABLE ? g_config.onlineOn != 0 : id == ID_PL_ENABLE ? g_config.musicEnabled != 0 : id == ID_PL_SPOTIFY ? g_config.musicSpotify != 0 : id == ID_PL_SHUFFLE ? g_config.musicShuffle != 0 : id == ID_PL_CARDS ? g_config.overlayCards != 0 : id == ID_PL_NOTICES ? g_config.overlayNotices != 0 :
+        bool on = id == ID_LOG_AUTO ? g_logAuto : id == ID_ON_UPNP ? g_config.onlineUpnp != 0 : id == ID_ON_ENABLE ? g_config.onlineOn != 0 : id == ID_PL_ENABLE ? g_config.musicEnabled != 0 : id == ID_PL_SPOTIFY ? g_config.musicSpotify != 0 : id == ID_PL_SHUFFLE ? g_config.musicShuffle != 0 : id == ID_PL_CARDS ? g_config.overlayCards != 0 : id == ID_PL_NOTICES ? g_config.overlayNotices != 0 :
                   id == ID_VSYNC_CHK ? g_vsyncOn : id == ID_DISCORD_CHK ? g_discordOn : id == ID_D3DDEBUG_CHK ? g_d3dDebugOn :
                   id == ID_VERBOSE_CHK ? g_verboseOn : id == ID_GFXDIAG_CHK ? g_gfxDiagOn : id == ID_SKIPINTRO_CHK ? g_skipIntroOn : id == ID_MINIMIZE_CHK ? g_minimizeOn : (id == ID_PROF_UNLOCK || id == ID_PROF_UNLOCKALL || id == ID_PROF_LIVERIES || id == ID_PROF_ECONOMY || id == ID_PROF_SHORT) ? ProfUnlockSwitchOn(id) : g_showAdvanced;
         if (id == ID_BTN_ADVANCED)
@@ -894,6 +930,15 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT *di)
         return;
     }
 
+    if (id >= ID_LOG_TAB0 && id < ID_LOG_TAB0 + 5)
+    {   // a log tab: the chosen one is filled and framed in the accent colour
+        const bool act = g_logTab == id - ID_LOG_TAB0;
+        FillRound(hdc, r, 8, act ? g_pal.navActive : g_pal.btnFill, act ? COLOR_ACCENT_ORANGE : COLOR_BORDER);
+        SelectObject(hdc, act ? g_hFontUIBold : g_hFontUI);
+        SetTextColor(hdc, act ? COLOR_TEXT_PRIMARY : COLOR_TEXT_MUTED);
+        DrawTextW(hdc, text, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        return;
+    }
     bool primary = (id == ID_BTN_LAUNCH);
     COLORREF fill, border, fg = COLOR_TEXT_PRIMARY;
     if (primary)
@@ -1081,6 +1126,7 @@ static void ApplyUiLanguage(HWND hwnd)
     SetWindowTextW(g_hGfxDiagChk, T(S_GFXDIAG));
     SetWindowTextW(g_hBtnOpenGame, T(S_BTN_GAME));
     SetWindowTextW(g_hBtnOpenSave, T(S_BTN_SAVES));
+    if (g_hLogFilter) LogApplyLanguage();
     SetWindowTextW(g_hClearLogBtn, T(S_CLEAR));
     SetWindowTextW(g_hCopyLogBtn, T(S_COPY));
     SetWindowTextW(g_hReportBtn, T(S_REPORT));
@@ -1298,8 +1344,22 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         g_hLogBtn = CreateWindowW(L"BUTTON", L"", od, X + 2 * (bw + 8), UI_H - 46, bw, 30, hwnd, (HMENU)ID_BTN_SHOW_LOG, nullptr, nullptr);
 
         // log view in the content column (the rail stays visible), hidden until "Ver log"
+        {   // tabs (five), the text filter, then the log; auto-scroll and the folder button sit under it
+            const int lx = 232, lw = UI_HERO_W - 232 - 16;
+            const int tw[5] = { 62, 56, 68, 74, 0 };
+            int x = lx;
+            for (int i = 0; i < 5; ++i)
+            {
+                const int w = i < 4 ? tw[i] : lx + lw - x;
+                g_hLogTab[i] = CreateWindowW(L"BUTTON", L"", od & ~WS_VISIBLE, x, 16, w - 4, 28, hwnd, (HMENU)(INT_PTR)(ID_LOG_TAB0 + i), nullptr, nullptr);
+                x += w;
+            }
+            g_hLogFilter = CreateWindowW(L"EDIT", L"", WS_CHILD | WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, lx, 52, lw, 24, hwnd, (HMENU)ID_LOG_FILTER, nullptr, nullptr);
+            g_hLogAuto = CreateWindowW(L"BUTTON", L"", od & ~WS_VISIBLE, lx, UI_H - 94, 220, 28, hwnd, (HMENU)ID_LOG_AUTO, nullptr, nullptr);
+            g_hLogDirBtn = CreateWindowW(L"BUTTON", L"", od & ~WS_VISIBLE, lx + lw - 130, UI_H - 94, 130, 28, hwnd, (HMENU)ID_LOG_DIR, nullptr, nullptr);
+        }
         g_hLogEdit = CreateWindowW(L"EDIT", L"", WS_CHILD | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL,
-                                   232, 24, UI_HERO_W - 232 - 16, UI_H - 96, hwnd, (HMENU)ID_LOG_EDIT, nullptr, nullptr);
+                                   232, 84, UI_HERO_W - 232 - 16, UI_H - 84 - 106, hwnd, (HMENU)ID_LOG_EDIT, nullptr, nullptr);
         SetWindowTheme(g_hLogEdit, g_pal.dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
         g_hClearLogBtn = CreateWindowW(L"BUTTON", L"", od & ~WS_VISIBLE, 232, UI_H - 56, 64, 30, hwnd, (HMENU)ID_BTN_CLEAR_LOG, nullptr, nullptr);
         g_hCopyLogBtn = CreateWindowW(L"BUTTON", L"", od & ~WS_VISIBLE, 302, UI_H - 56, 64, 30, hwnd, (HMENU)ID_BTN_COPY_LOG, nullptr, nullptr);
@@ -1709,7 +1769,27 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             return 0;
         case ID_BTN_ADVANCED: g_showAdvanced = !g_showAdvanced; LayoutAdvanced(hwnd); return 0;
         case ID_BTN_SHOW_LOG: if (g_tab != 0) PlSetTab(hwnd, 0); g_showLog = !g_showLog; LayoutLog(hwnd); return 0;
-        case ID_BTN_CLEAR_LOG: SetWindowTextW(g_hLogEdit, L""); return 0;
+        case ID_BTN_CLEAR_LOG: g_logLines.clear(); LogRebuildView(); return 0;
+        case ID_LOG_AUTO:
+            g_logAuto = !g_logAuto;
+            if (g_logAuto) SendMessageW(g_hLogEdit, EM_LINESCROLL, 0, 0x7FFFFFF);
+            InvalidateRect(g_hLogAuto, nullptr, TRUE);
+            return 0;
+        case ID_LOG_DIR: ShellExecuteW(hwnd, L"open", g_exeDir, nullptr, nullptr, SW_SHOW); return 0;
+        case ID_LOG_FILTER:
+            if (code == EN_CHANGE)
+            {
+                wchar_t f[256] = {};
+                GetWindowTextW(g_hLogFilter, f, 256);
+                g_logFilter = LowerW(f);
+                LogRebuildView();
+            }
+            return 0;
+        case ID_LOG_TAB0: case ID_LOG_TAB0 + 1: case ID_LOG_TAB0 + 2: case ID_LOG_TAB0 + 3: case ID_LOG_TAB0 + 4:
+            g_logTab = id - ID_LOG_TAB0;
+            for (HWND t : g_hLogTab) InvalidateRect(t, nullptr, TRUE);
+            LogRebuildView();
+            return 0;
         case ID_BTN_REPORT: RefreshGameDirStatus(hwnd); StartReport(g_gameDirShown); return 0;
         case ID_BTN_SHOTS: RefreshGameDirStatus(hwnd); DeleteCaptures(hwnd, g_gameDirShown); return 0;
         case ID_BTN_COPY_LOG:
@@ -1764,10 +1844,12 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             {
                 int a = (int)SendMessageW(g_hAspectCombo, CB_GETCURSEL, 0, 0);
                 if (a >= 0 && a < (int)_countof(kAspects)) FillResCombo(a, kAspects[a].def);
-                ReadUiIntoConfig(); SaveIni();
+                ReadUiIntoConfig(); GfxFill(false); SaveIni();
             }
             return 0;
         case ID_RES_COMBO:
+            if (code == CBN_SELCHANGE) { ReadUiIntoConfig(); GfxFill(false); SaveIni(); }   // render sizes follow the output size
+            return 0;
         case ID_MODE_COMBO:
         case ID_TEXTLANG_COMBO:
         case ID_VOICELANG_COMBO:

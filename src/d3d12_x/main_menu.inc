@@ -130,12 +130,23 @@ static void Install(HMODULE hExe) {
 namespace pausemenu {
 
 static const int kGameCount = 5;
+// Rows as shown: resume, restart, photo mode, settings, achievements, quit. kOrig[shown row] = the game's own row index
+// (resume 0, photo 1, settings 2, restart 3, quit 4; achievements are row 5), which its row-enabled test (exe+0x35ECE0)
+// and its confirm handler (exe+0x3708B0) still use.
+static const int kOrig[kGameCount + 1] = {0, 3, 1, 2, kGameCount, 4};
+typedef bool(__cdecl *PFN_Enabled)(void *self, int row);
+static PFN_Enabled g_trueEnabled = nullptr;
+static bool __cdecl EnabledShown(void *self, int row) {
+  const int o = row >= 0 && row <= kGameCount ? kOrig[row] : row;
+  return g_trueEnabled(self, o);
+}
 
 typedef void(__cdecl *PFN_Event)(uint8_t *page, void *table, int event, int index);
 static PFN_Event g_trueEvent = nullptr;
 
 static void __cdecl HookEvent(uint8_t *page, void *table, int event, int index) {
   if (achpanel::IsOpen()) return;
+  if (index >= 0 && index <= kGameCount) index = kOrig[index];
   if (event == 3 && index == kGameCount) {
     ((void (*)())((uint8_t *)gfxopt::g_exe + 0x001D7340))();
     achpanel::Open();
@@ -146,19 +157,22 @@ static void __cdecl HookEvent(uint8_t *page, void *table, int event, int index) 
 
 static void Install(HMODULE hExe) {
   uint8_t *exe = (uint8_t *)hExe;
-  uint8_t *leaCount = exe + 0x00391469, *leaKeys = exe + 0x0038CF45, *event = exe + 0x003708B0;
+  uint8_t *leaCount = exe + 0x00391469, *leaKeys = exe + 0x0038CF45, *event = exe + 0x003708B0, *leaEnabled = exe + 0x0039149F;
   const char **gameKeys = (const char **)(exe + 0x01432F20);
   static const uint8_t kEvent[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x20};
   auto leaTarget = [](uint8_t *p) { return p + 7 + *(int32_t *)(p + 3); };
   const bool ok = leaCount[0] == 0x48 && leaCount[1] == 0x8D && leaCount[2] == 0x0D && leaTarget(leaCount) == exe + 0x0038E5C0 &&
                   leaKeys[0] == 0x48 && leaKeys[1] == 0x8D && leaKeys[2] == 0x0D && leaTarget(leaKeys) == (uint8_t *)gameKeys &&
                   memcmp(event, kEvent, sizeof(kEvent)) == 0 && strcmp(gameKeys[0], "ID_RESUME") == 0 &&
-                  strcmp(gameKeys[kGameCount - 1], "ID_QUIT") == 0;
+                  strcmp(gameKeys[kGameCount - 1], "ID_QUIT") == 0 &&
+                  leaEnabled[0] == 0x48 && leaEnabled[1] == 0x8D && leaEnabled[2] == 0x0D && leaTarget(leaEnabled) == exe + 0x0035ECE0;
   uint8_t *mem = ok ? (uint8_t *)AllocateNearAddress(leaKeys, 0x80) : nullptr;
   if (!mem) { log_line("[menu] WARNING: unexpected pause menu code; achievements not added\r\n"); return; }
   const char **keys = (const char **)mem;
-  memcpy(keys, gameKeys, kGameCount * sizeof(char *));
-  keys[kGameCount] = "ID_RL_ACH";
+  for (int i = 0; i <= kGameCount; ++i) keys[i] = kOrig[i] == kGameCount ? "ID_RL_ACH" : gameKeys[kOrig[i]];
+  g_trueEnabled = (PFN_Enabled)(exe + 0x0035ECE0);
+  uint8_t *stub = mem + 0x50;   // jmp [rip+0] ; dq EnabledShown (the lea reaches only +-2 GB)
+  { uint8_t j[14] = {0xFF, 0x25, 0, 0, 0, 0}; void *to = (void *)&EnabledShown; memcpy(j + 6, &to, 8); memcpy(stub, j, sizeof(j)); }
   uint8_t *count = mem + 0x40;
   static const uint8_t kCountSix[] = {0xC7, 0x02, kGameCount + 1, 0x00, 0x00, 0x00, 0xC3};   // mov [rdx], 6 ; ret
   DWORD old = 0;
@@ -170,7 +184,8 @@ static void Install(HMODULE hExe) {
     return;
   }
   const int32_t dk = (int32_t)((uint8_t *)keys - (leaKeys + 7)), dc = (int32_t)(count - (leaCount + 7));
-  const bool done = gfxopt::WriteCode(leaKeys + 3, &dk, 4) && gfxopt::WriteCode(leaCount + 3, &dc, 4);
+  const int32_t de = (int32_t)(stub - (leaEnabled + 7));
+  const bool done = gfxopt::WriteCode(leaKeys + 3, &dk, 4) && gfxopt::WriteCode(leaCount + 3, &dc, 4) && gfxopt::WriteCode(leaEnabled + 3, &de, 4);
   log_line("[menu] pause menu achievements %s\r\n", done ? "added" : "PATCH FAILED");
 }
 
