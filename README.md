@@ -26,7 +26,7 @@
 > [!NOTE]
 > Este é um **projeto de hobby**, feito no meu tempo livre, **sem manutenção ativa** e **sem cronograma de atualizações**: novas versões saem quando (e se) houver tempo. Pull requests são bem-vindos, mas **provavelmente não serão revisados**.
 
-**Conteúdo:** [O que é](#o-que-é-o-rushlauncher) · [Destaques](#destaques) · [No jogo](#no-jogo) · [O launcher](#o-launcher) · [Download](#download) · [Início rápido](#início-rápido) · [Controles](#controles) · [Configurações](#configurações) · [Dicas](#dicas) · [Perguntas frequentes](#perguntas-frequentes-e-problemas) · [Próximos passos](#próximos-passos) · [Para desenvolvedores](#para-desenvolvedores) · [Créditos](#créditos) · [Licença](#licença) · [Aviso legal](#aviso-legal)
+**Conteúdo:** [O que é](#o-que-é-o-rushlauncher) · [Destaques](#destaques) · [No jogo](#no-jogo) · [O launcher](#o-launcher) · [Download](#download) · [Início rápido](#início-rápido) · [Controles](#controles) · [Configurações](#configurações) · [Dicas](#dicas) · [Perguntas frequentes](#perguntas-frequentes-e-problemas) · [Próximos passos](#próximos-passos) · [Para desenvolvedores](#para-desenvolvedores) · [Apoie o projeto](#apoie-o-projeto) · [Créditos](#créditos) · [Licença](#licença) · [Aviso legal](#aviso-legal)
 
 ## O que é o RushLauncher?
 
@@ -320,6 +320,12 @@ Para traduzir os shaders sem o launcher (com Python e o Windows SDK): `python sc
 | `ONRUSH_NO_TESS_BYPASS=1` | Desliga o bypass de tesselação |
 | `ONRUSH_SKIP_DRAW_PS=h1,h2` | Pula draws pelo hash do PS/VS |
 | `HLSLC_DXC_EXE=1` | O tradutor usa o `dxc.exe` em vez do DXC dentro do processo |
+
+## Apoie o projeto
+
+O RushLauncher é gratuito e vai continuar sendo. Se quiser ajudar no desenvolvimento:
+
+<a href="https://ko-fi.com/F5F12BF674"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Apoiar no Ko-fi"></a>
 
 ## Créditos
 
