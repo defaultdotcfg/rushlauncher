@@ -26,7 +26,7 @@
 > [!NOTE]
 > This is a **hobby project**, developed in my spare time, with **no active maintenance** and **no release schedule**: new versions will be released whenever (and if) time allows. Pull requests are welcome, but **they are unlikely to be reviewed**.
 
-**Contents:** [What is RushLauncher?](#what-is-rushlauncher) · [Features](#features) · [In Game](#in-game) · [The Launcher](#the-launcher) · [Download](#download) · [Quick Start](#quick-start) · [Controls](#controls) · [Settings](#settings) · [Tips](#tips) · [FAQ & Troubleshooting](#faq--troubleshooting) · [Roadmap](#roadmap) · [For Developers](#for-developers) · [Credits](#credits) · [License](#license) · [Legal Notice](#legal-notice)
+**Contents:** [What is RushLauncher?](#what-is-rushlauncher) · [Features](#features) · [In Game](#in-game) · [The Launcher](#the-launcher) · [Download](#download) · [Quick Start](#quick-start) · [Controls](#controls) · [Settings](#settings) · [Tips](#tips) · [FAQ & Troubleshooting](#faq--troubleshooting) · [Roadmap](#roadmap) · [For Developers](#for-developers) · [Support the project](#support-the-project) · [Credits](#credits) · [License](#license) · [Legal Notice](#legal-notice)
 
 ## What is RushLauncher?
 
@@ -356,6 +356,12 @@ python scripts\translator\translate_all.py <game folder>
 | `ONRUSH_NO_TESS_BYPASS=1` | Disables the tessellation bypass |
 | `ONRUSH_SKIP_DRAW_PS=h1,h2` | Skips draw calls based on PS/VS hashes |
 | `HLSLC_DXC_EXE=1` | Makes the translator use `dxc.exe` instead of the in-process DXC |
+
+## Support the project
+
+RushLauncher is free and will stay that way. If you'd like to help its development:
+
+<a href="https://ko-fi.com/F5F12BF674"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support me on Ko-fi"></a>
 
 ## Credits
 
